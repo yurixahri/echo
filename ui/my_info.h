@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QMovie>
 #include <QBuffer>
+#include <QPointer>
 #include "functions/user.h"
 #include "functions/file.h"
 #include "ui/popup.h"
@@ -118,24 +119,25 @@ inline QPopup* open_my_info_popup(QWidget *parent, int gap_x = 22, int gap_y = 2
     QPopup *popup = new QPopup(parent, gap_x, gap_y);
     popup->panel->setLayout(layout);
 
-    auto apply_avatar = [avt_label, default_avt_path](const QString &avt_path, const QByteArray &data = QByteArray()) {
-        if (!avt_label) return;
-        if (avt_label->movie()) {
-            QMovie *old_m = avt_label->movie();
-            avt_label->setMovie(nullptr);
+    QPointer<QLabel> avt_lbl_ptr(avt_label);
+    auto apply_avatar = [avt_lbl_ptr, default_avt_path](const QString &avt_path, const QByteArray &data = QByteArray()) {
+        if (!avt_lbl_ptr) return;
+        if (avt_lbl_ptr->movie()) {
+            QMovie *old_m = avt_lbl_ptr->movie();
+            avt_lbl_ptr->setMovie(nullptr);
             delete old_m;
         }
 
         if (avt_path.isEmpty() && data.isEmpty()) {
             QPixmap p(default_avt_path);
-            if (!p.isNull()) avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+            if (!p.isNull()) avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
             return;
         }
 
         if (runtime_avatar_pixmaps.contains(avt_path)) {
             QPixmap p = runtime_avatar_pixmaps.value(avt_path);
             if (!p.isNull()) {
-                avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+                avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
                 return;
             }
         }
@@ -155,7 +157,7 @@ inline QPopup* open_my_info_popup(QWidget *parent, int gap_x = 22, int gap_y = 2
             if (p.width() > 128 || p.height() > 128) {
                 p = p.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             }
-            avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+            avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
         }
     };
 
@@ -189,15 +191,20 @@ inline QPopup* open_my_info_popup(QWidget *parent, int gap_x = 22, int gap_y = 2
         }
     });
 
-    on_my_info_received = [name_lbl, uuid_edit, created_lbl, uptime_lbl, apply_avatar](const user_info_t &info) {
-        if (name_lbl) name_lbl->setText("Username: " + info.name);
-        if (uuid_edit) uuid_edit->setText(info.uuid);
-        if (created_lbl) {
+    QPointer<QLabel> name_lbl_ptr(name_lbl);
+    QPointer<QLineEdit> uuid_edit_ptr(uuid_edit);
+    QPointer<QLabel> created_lbl_ptr(created_lbl);
+    QPointer<QLabel> uptime_lbl_ptr(uptime_lbl);
+
+    on_my_info_received = [name_lbl_ptr, uuid_edit_ptr, created_lbl_ptr, uptime_lbl_ptr, apply_avatar](const user_info_t &info) {
+        if (name_lbl_ptr) name_lbl_ptr->setText("Username: " + info.name);
+        if (uuid_edit_ptr) uuid_edit_ptr->setText(info.uuid);
+        if (created_lbl_ptr) {
             QString dt = QDateTime::fromSecsSinceEpoch(info.created_at).toString("yyyy-MM-dd HH:mm");
-            created_lbl->setText("Member Since: " + dt);
+            created_lbl_ptr->setText("Member Since: " + dt);
         }
-        if (uptime_lbl) {
-            uptime_lbl->setText("Server Uptime: " + format_uptime(info.server_uptime));
+        if (uptime_lbl_ptr) {
+            uptime_lbl_ptr->setText("Server Uptime: " + format_uptime(info.server_uptime));
         }
 
         if (info.avatar.isEmpty()) {

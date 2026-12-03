@@ -10,6 +10,7 @@
 #include "functions/user.h"
 #include "functions/file.h"
 #include "ui/popup.h"
+#include "ui/ban_list_popup.h"
 #include "utils/theme.h"
 
 inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, const QString &initial_name, const QString &initial_avt = "", int gap_x = 24, int gap_y = 22) {
@@ -58,18 +59,19 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
         avt_label->setPixmap(crop_avatar_cover(def_pix, QSize(68, 68), 34));
     }
 
-    auto apply_avatar = [avt_label, default_avt_path](const QString &avt_path) {
-        if (!avt_label) return;
+    QPointer<QLabel> avt_lbl_ptr(avt_label);
+    auto apply_avatar = [avt_lbl_ptr, default_avt_path](const QString &avt_path) {
+        if (!avt_lbl_ptr) return;
         if (avt_path.isEmpty()) {
             QPixmap p(default_avt_path);
-            if (!p.isNull()) avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+            if (!p.isNull()) avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
             return;
         }
 
         if (runtime_avatar_pixmaps.contains(avt_path)) {
             QPixmap p = runtime_avatar_pixmaps.value(avt_path);
             if (!p.isNull()) {
-                avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+                avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
                 return;
             }
         }
@@ -77,7 +79,7 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
         if (runtime_avatar_buffers.contains(avt_path)) {
             QPixmap p;
             if (p.loadFromData(runtime_avatar_buffers[avt_path])) {
-                avt_label->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
+                avt_lbl_ptr->setPixmap(crop_avatar_cover(p, QSize(68, 68), 34));
                 return;
             }
         }
@@ -130,12 +132,42 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
     poke_btn->setCursor(Qt::PointingHandCursor);
     poke_btn->setFixedHeight(28);
 
+    QPushButton *ban_btn = nullptr;
+    if ((client.is_admin || client.can_ban) && target_user_id != client.user_id) {
+        ban_btn = new QPushButton("Ban");
+        ban_btn->setCursor(Qt::PointingHandCursor);
+        ban_btn->setFixedHeight(28);
+        QColor dcol(global_theme.close.isEmpty() ? "#d13535" : global_theme.close);
+        ban_btn->setStyleSheet(QString(
+            "QPushButton { background-color: %1; color: #ffffff; border: none; border-radius: 6px; padding: 0 12px; font-weight: 600; }"
+            "QPushButton:hover { background-color: %2; }"
+        ).arg(dcol.name(), dcol.darker(115).name()));
+    }
+
+    QPushButton *del_user_btn = nullptr;
+    if (client.is_admin && target_user_id != client.user_id) {
+        del_user_btn = new QPushButton("Delete");
+        del_user_btn->setCursor(Qt::PointingHandCursor);
+        del_user_btn->setFixedHeight(28);
+        QColor dcol(global_theme.close.isEmpty() ? "#d13535" : global_theme.close);
+        del_user_btn->setStyleSheet(QString(
+            "QPushButton { background-color: transparent; color: %1; border: 1px solid %1; border-radius: 6px; padding: 0 10px; font-weight: 600; }"
+            "QPushButton:hover { background-color: %1; color: #ffffff; }"
+        ).arg(dcol.name()));
+    }
+
     QPushButton *close_btn = new QPushButton("Close");
     close_btn->setObjectName("popup_close_btn");
     close_btn->setCursor(Qt::PointingHandCursor);
     close_btn->setFixedHeight(28);
 
-    btn_lay->addWidget(poke_btn);
+    if (target_user_id != client.user_id) {
+        btn_lay->addWidget(poke_btn);
+    } else {
+        poke_btn->hide();
+    }
+    if (ban_btn) btn_lay->addWidget(ban_btn);
+    if (del_user_btn) btn_lay->addWidget(del_user_btn);
     btn_lay->addWidget(close_btn);
     layout->addLayout(btn_lay);
 
@@ -147,6 +179,28 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
         user_poke_member(target_user_id);
     });
 
+    if (ban_btn) {
+        QPointer<QPopup> popup_ptr(popup);
+        QPointer<QLabel> name_ptr(name_lbl);
+        QObject::connect(ban_btn, &QPushButton::clicked, [parent, popup_ptr, name_ptr, target_user_id, initial_name]() {
+            QString cur_name = name_ptr ? name_ptr->text() : initial_name;
+            open_ban_user_popup(parent, target_user_id, cur_name, [popup_ptr]() {
+                if (popup_ptr) popup_ptr->deleteLater();
+            });
+        });
+    }
+
+    if (del_user_btn) {
+        QPointer<QPopup> popup_ptr(popup);
+        QPointer<QLabel> name_ptr(name_lbl);
+        QObject::connect(del_user_btn, &QPushButton::clicked, [parent, popup_ptr, name_ptr, target_user_id, initial_name]() {
+            QString cur_name = name_ptr ? name_ptr->text() : initial_name;
+            open_delete_user_popup(parent, target_user_id, cur_name, [popup_ptr]() {
+                if (popup_ptr) popup_ptr->deleteLater();
+            });
+        });
+    }
+
     QObject::connect(close_btn, &QPushButton::clicked, popup, &QObject::deleteLater);
 
     auto prev_avatar_ready = on_runtime_avatar_ready;
@@ -155,47 +209,58 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
         apply_avatar(avt_path);
     };
 
-    on_member_detail_received = [name_lbl, admin_badge, roles_container, roles_vbox, created_lbl, apply_avatar, target_user_id, avt_filter](const user_info_t &info) {
-        if (info.id != target_user_id) return;
-        if (name_lbl) name_lbl->setText(info.name);
-        if (avt_filter) avt_filter->name = info.name;
+    QPointer<QLabel> name_lbl_ptr(name_lbl);
+    QPointer<QLabel> admin_badge_ptr(admin_badge);
+    QPointer<QWidget> roles_container_ptr(roles_container);
+    QPointer<QVBoxLayout> roles_vbox_ptr(roles_vbox);
+    QPointer<QLabel> created_lbl_ptr(created_lbl);
+    QPointer<UserInfoAvtClickFilter> avt_filter_ptr(avt_filter);
+    QPointer<QPushButton> ban_btn_ptr(ban_btn);
+    QPointer<QPushButton> del_btn_ptr(del_user_btn);
 
-        if (admin_badge) {
+    on_member_detail_received = [name_lbl_ptr, admin_badge_ptr, roles_container_ptr, roles_vbox_ptr, created_lbl_ptr, apply_avatar, target_user_id, avt_filter_ptr, ban_btn_ptr, del_btn_ptr](const user_info_t &info) {
+        if (info.id != target_user_id) return;
+        if (name_lbl_ptr) name_lbl_ptr->setText(info.name);
+        if (avt_filter_ptr) avt_filter_ptr->name = info.name;
+        if (ban_btn_ptr && info.is_admin) ban_btn_ptr->hide();
+        if (del_btn_ptr && info.is_admin) del_btn_ptr->hide();
+
+        if (admin_badge_ptr) {
             if (info.is_admin) {
-                admin_badge->setText("⭐ Server Administrator");
-                admin_badge->setObjectName("user_profile_admin_badge");
-                admin_badge->show();
+                admin_badge_ptr->setText("⭐ Server Administrator");
+                admin_badge_ptr->setObjectName("user_profile_admin_badge");
+                admin_badge_ptr->show();
             } else {
-                admin_badge->hide();
+                admin_badge_ptr->hide();
             }
         }
 
-        if (roles_container && roles_vbox) {
-            while (QLayoutItem *child = roles_vbox->takeAt(0)) {
+        if (roles_container_ptr && roles_vbox_ptr) {
+            while (QLayoutItem *child = roles_vbox_ptr->takeAt(0)) {
                 if (child->widget()) child->widget()->deleteLater();
                 delete child;
             }
 
             if (info.roles.isEmpty()) {
                 if (!info.is_admin) {
-                    QLabel *user_lbl = new QLabel("User", roles_container);
+                    QLabel *user_lbl = new QLabel("User", roles_container_ptr);
                     user_lbl->setObjectName("popup_muted_lbl");
                     user_lbl->setAlignment(Qt::AlignCenter);
-                    roles_vbox->addWidget(user_lbl);
+                    roles_vbox_ptr->addWidget(user_lbl);
                 }
             } else {
                 int col = 0;
                 QHBoxLayout *cur_row = nullptr;
                 for (const QString &r : info.roles) {
                     if (col % 3 == 0) {
-                        QWidget *row_w = new QWidget(roles_container);
+                        QWidget *row_w = new QWidget(roles_container_ptr);
                         cur_row = new QHBoxLayout(row_w);
                         cur_row->setContentsMargins(0, 0, 0, 0);
                         cur_row->setSpacing(5);
                         cur_row->setAlignment(Qt::AlignCenter);
-                        roles_vbox->addWidget(row_w);
+                        roles_vbox_ptr->addWidget(row_w);
                     }
-                    QLabel *pill = new QLabel(r, roles_container);
+                    QLabel *pill = new QLabel(r, roles_container_ptr);
                     pill->setObjectName("user_profile_role_pill");
                     cur_row->addWidget(pill);
                     col++;
@@ -203,16 +268,16 @@ inline QPopup* open_user_info_popup(QWidget *parent, uint64_t target_user_id, co
             }
         }
 
-        if (created_lbl) {
+        if (created_lbl_ptr) {
             if (info.created_at > 0) {
                 QString dt = QDateTime::fromSecsSinceEpoch(info.created_at).toString("yyyy-MM-dd HH:mm");
-                created_lbl->setText("Member Since: " + dt);
+                created_lbl_ptr->setText("Member Since: " + dt);
             } else {
-                created_lbl->setText("");
+                created_lbl_ptr->setText("");
             }
         }
         if (!info.avatar.isEmpty()) {
-            if (avt_filter) avt_filter->avt = info.avatar;
+            if (avt_filter_ptr) avt_filter_ptr->avt = info.avatar;
             apply_avatar(info.avatar);
         }
     };

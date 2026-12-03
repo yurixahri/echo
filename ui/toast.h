@@ -73,9 +73,10 @@ public:
             }
         }
 
+        QString style_type = (type == "warning") ? "error" : type;
         QWidget *card = new QWidget(this);
-        card->setObjectName("toast_card_" + type);
-        card->setProperty("toast_type", type);
+        card->setObjectName("toast_card_" + style_type);
+        card->setProperty("toast_type", style_type);
         card->setAttribute(Qt::WA_TransparentForMouseEvents, true);
         card->setAttribute(Qt::WA_StyledBackground, true);
         card->setMinimumWidth(240);
@@ -85,14 +86,14 @@ public:
         QString icon_char = "ℹ";
         QPixmap custom_icon;
 
-        if (type == "error") {
+        if (type == "error" || type == "warning") {
             custom_icon = colored_svg(QCoreApplication::applicationDirPath() + "/assets/icons/warning.svg",
                                       QColor(global_theme.destructive), QSize(16, 16));
         } else if (type == "success") {
             icon_char = "✓";
         }
 
-        card->setProperty("toast_type", type);
+        card->setProperty("toast_type", style_type);
 
         QHBoxLayout *card_lay = new QHBoxLayout(card);
         card_lay->setContentsMargins(10, 8, 10, 8);

@@ -17,6 +17,9 @@
 #include "ui/room_view.h"
 #include "ui/chat_area.h"
 #include "ui/voice_panel.h"
+#include "ui/server_users_panel.h"
+#include "ui/stream_viewer.h"
+#include <QMediaDevices>
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class MainWindow; }
@@ -42,16 +45,20 @@ private:
     QWidget *server_content = nullptr;
     QWidget *room_container = nullptr;
     chat_area_t chat_area;
+    server_users_panel_t server_users_panel;
     voice_panel_t voice_panel;
+    StreamViewerWindow *stream_viewer = nullptr;
     QPushButton *sidebar_settings_btn = nullptr;
     QLabel *sidebar_logo = nullptr;
     class QCollapseWidget *server_list_widget = nullptr;
+    QMediaDevices *media_devices = nullptr;
     QList<room_t> current_rooms;
 
     QString get_room_name(uint64_t room_id) const;
     void create_title_bar();
     void create_side_bar();
     void create_main_area();
+    void toggle_server_users_panel();
     void set_ui_style();
     void update_border_cursor(const QPoint &global_pos);
 protected:

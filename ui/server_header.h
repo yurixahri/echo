@@ -30,6 +30,8 @@ struct server_header_t {
     QAction *server_settings_action = nullptr;
 };
 
+inline std::function<void()> on_toggle_server_users_panel = nullptr;
+
 inline server_header_t create_server_header(QWidget *parent, QWidget *popup_anchor) {
     server_header_t header;
     header.widget = new QWidget(parent);
@@ -114,7 +116,11 @@ inline server_header_t create_server_header(QWidget *parent, QWidget *popup_anch
     });
 
     QObject::connect(header.user_list_btn, &QPushButton::clicked, [popup_anchor]() {
-        open_server_users_popup(popup_anchor);
+        if (on_toggle_server_users_panel) {
+            on_toggle_server_users_panel();
+        } else {
+            open_server_users_popup(popup_anchor);
+        }
     });
 
     QPushButton *btn = header.menu_btn;
@@ -135,7 +141,13 @@ inline server_header_t create_server_header(QWidget *parent, QWidget *popup_anch
 inline void update_server_header_icons(server_header_t &header) {
     QString icons_dir = QCoreApplication::applicationDirPath() + "/assets/icons/";
     if (header.disconnect_btn) {
-        header.disconnect_btn->setIcon(QIcon(colored_svg(icons_dir + "exit.svg", QColor(global_theme.destructive), QSize(16, 16))));
+        QColor close_col(global_theme.close.isEmpty() ? "#d13535" : global_theme.close);
+        QColor hover_bg = close_col.darker(115);
+        header.disconnect_btn->setStyleSheet(QString(
+         "QPushButton { background-color: %1; }"
+         "QPushButton:hover { background-color: %2; border-color: %2; }"
+         ).arg(close_col.name(), hover_bg.name()));
+        header.disconnect_btn->setIcon(QIcon(colored_svg(icons_dir + "exit.svg", QColor("#ffffff"), QSize(16, 16))));
     }
     if (header.my_info_btn) {
         header.my_info_btn->setIcon(QIcon(colored_svg(icons_dir + "user_info.svg", QColor(global_theme.foreground), QSize(16, 16))));

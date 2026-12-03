@@ -21,8 +21,10 @@
 #include "ui/room_settings_popup.h"
 #include "ui/user_info_popup.h"
 #include "ui/user_volume_popup.h"
+#include "ui/ban_list_popup.h"
 
 inline QMap<QString, QPixmap> room_icon_cache;
+inline std::function<void(uint64_t streamer_id, const QString &streamer_name, uint64_t room_id)> on_watch_stream_clicked = nullptr;
 
 inline QWidget* get_room_popup_anchor(QWidget *widget) {
     QWidget *w = widget;
@@ -220,6 +222,12 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
                     deaf_lbl->setPixmap(room_colored_icon("speaker_off.svg", global_theme.destructive, QSize(16, 16)));
                     deaf_lbl->setVisible(user.is_deaf);
                 }
+
+                user_row->setProperty("is_streaming", user.is_streaming);
+                QPushButton *live_btn = user_row->findChild<QPushButton*>("user_live_btn");
+                if (live_btn) {
+                    live_btn->setVisible(user.is_streaming);
+                }
             }
         }
         update_room_speaking_indicators(room_container);
@@ -345,6 +353,7 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
             QObject::connect(user_row, &QWidget::customContextMenuRequested, [user_row, target_user_id, target_uname, target_avatar, in_room_id, room_container](const QPoint &pos) {
                 bool can_manage_roles = client.is_admin;
                 bool can_kick = client.is_admin || client.can_kick;
+                bool can_ban = client.is_admin || client.can_ban;
 
                 QMenu menu(user_row);
                 menu.setObjectName("room_user_context_menu");
@@ -353,6 +362,17 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
                 QObject::connect(profile_act, &QAction::triggered, [user_row, target_user_id, target_uname, target_avatar, room_container]() {
                     open_user_info_popup(get_room_popup_anchor(room_container ? room_container : user_row), target_user_id, target_uname, target_avatar);
                 });
+
+                if (user_row->property("is_streaming").toBool()) {
+                    QAction *watch_act = menu.addAction(target_user_id == client.user_id
+                        ? QString("Preview My Stream")
+                        : QString("Watch %1's Stream").arg(target_uname));
+                    QObject::connect(watch_act, &QAction::triggered, [target_user_id, target_uname, in_room_id]() {
+                        if (on_watch_stream_clicked) {
+                            on_watch_stream_clicked(target_user_id, target_uname, in_room_id);
+                        }
+                    });
+                }
 
                 if (target_user_id != client.user_id) {
                     QAction *poke_act = menu.addAction(QString("Poke %1").arg(target_uname));
@@ -377,6 +397,18 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
                     QAction *kick_act = menu.addAction(QString("Kick: %1").arg(target_uname));
                     QObject::connect(kick_act, &QAction::triggered, [target_user_id, in_room_id]() {
                         user_kick_member(target_user_id, in_room_id);
+                    });
+                }
+                if (can_ban && target_user_id != client.user_id) {
+                    QAction *ban_act = menu.addAction(QString("Ban: %1...").arg(target_uname));
+                    QObject::connect(ban_act, &QAction::triggered, [user_row, target_user_id, target_uname, room_container]() {
+                        open_ban_user_popup(get_room_popup_anchor(room_container ? room_container : user_row), target_user_id, target_uname);
+                    });
+                }
+                if (client.is_admin && target_user_id != client.user_id) {
+                    QAction *del_act = menu.addAction(QString("Delete User: %1...").arg(target_uname));
+                    QObject::connect(del_act, &QAction::triggered, [user_row, target_user_id, target_uname, room_container]() {
+                        open_delete_user_popup(get_room_popup_anchor(room_container ? room_container : user_row), target_user_id, target_uname);
                     });
                 }
                 menu.exec(user_row->mapToGlobal(pos));
@@ -421,6 +453,27 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
             user_name_lbl->setObjectName("user_card_name");
             user_name_lbl->setAttribute(Qt::WA_TransparentForMouseEvents, true);
             u_lay->addWidget(user_name_lbl, 1);
+
+            user_row->setProperty("is_streaming", user.is_streaming);
+
+            QPushButton *live_btn = new QPushButton("LIVE", user_row);
+            live_btn->setObjectName("user_live_btn");
+            live_btn->setCursor(Qt::PointingHandCursor);
+            live_btn->setFixedHeight(20);
+            QColor live_col(global_theme.close.isEmpty() ? "#d13535" : global_theme.close);
+            live_btn->setStyleSheet(QString(
+                "QPushButton { background: %1; color: #ffffff; border: none; border-radius: 4px; "
+                "padding: 0 7px; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; }"
+                "QPushButton:hover { background: %2; }"
+            ).arg(live_col.name(), live_col.darker(115).name()));
+            live_btn->setToolTip(QString("Click to watch %1's stream").arg(target_uname));
+            live_btn->setVisible(user.is_streaming);
+            QObject::connect(live_btn, &QPushButton::clicked, [target_user_id, target_uname, in_room_id]() {
+                if (on_watch_stream_clicked) {
+                    on_watch_stream_clicked(target_user_id, target_uname, in_room_id);
+                }
+            });
+            u_lay->addWidget(live_btn, 0);
 
             QLabel *mic_off_lbl = new QLabel(user_row);
             mic_off_lbl->setObjectName("user_mic_icon");

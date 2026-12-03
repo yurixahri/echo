@@ -1,10 +1,12 @@
 QPushButton {
-    width: 40px;
-    height: 30px; 
+    width: 46px;
+    height: 32px;
     background: transparent;
     color: ${foreground};
     border: none;
     padding: 0px;
+    font-family: "Segoe MDL2 Assets", "Segoe Fluent Icons", "Segoe UI Symbol", sans-serif;
+    font-size: 10px;
 }
 
 QPushButton:hover, QPushButton:pressed {
@@ -13,10 +15,11 @@ QPushButton:hover, QPushButton:pressed {
 
 QPushButton#close:hover, QPushButton#close:pressed {
     background-color: ${close};
+    color: #ffffff;
 }
 
 QPushButton:focus {
-    outline: 1px dashed ${foreground}; 
+    outline: none;
 }
 
 QLabel {

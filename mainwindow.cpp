@@ -10,6 +10,7 @@
 #include "ui/password_popup.h"
 #include "ui/settings_popup.h"
 #include "ui/toast.h"
+#include "ui/stream_picker_popup.h"
 #include "functions/sound.h"
 #include <QPointer>
 #include <QApplication>
@@ -49,6 +50,10 @@ MainWindow::MainWindow(QWidget *parent)
     create_side_bar();
     create_main_area();
 
+    parent_layout->addWidget(main_panel, 1);
+    set_ui_style();
+    this->setFocus();
+
     {
         QReadLocker lock(&config.lock);
         if (config.window_width >= 400 && config.window_height >= 300) {
@@ -57,9 +62,6 @@ MainWindow::MainWindow(QWidget *parent)
         if (!config.splitter_state.isEmpty()) {
             main_splitter->restoreState(config.splitter_state);
         }
-        if (config.window_maximized) {
-            showMaximized();
-        }
     }
 
     connect(main_splitter, &QSplitter::splitterMoved, [this]() {
@@ -67,9 +69,14 @@ MainWindow::MainWindow(QWidget *parent)
         config.splitter_state = main_splitter->saveState();
     });
 
-    parent_layout->addWidget(main_panel, 1);
-    set_ui_style();
-    this->setFocus();
+    media_devices = new QMediaDevices(this);
+    connect(media_devices, &QMediaDevices::audioOutputsChanged, this, []() {
+        voice_on_audio_outputs_changed();
+        sound_check_output_device();
+    });
+    connect(media_devices, &QMediaDevices::audioInputsChanged, this, []() {
+        voice_on_audio_inputs_changed();
+    });
 
     on_theme_changed = [this](const QString &new_theme) {
         theme_path = new_theme;
@@ -91,6 +98,9 @@ MainWindow::MainWindow(QWidget *parent)
             chat_area.set_room_id(0);
             chat_area.widget->hide();
         }
+        if (server_users_panel.widget) {
+            server_users_panel.widget->hide();
+        }
         if (room_container) {
             update_room_view(room_container, {});
         }
@@ -111,6 +121,22 @@ MainWindow::MainWindow(QWidget *parent)
             server_content->show();
         }
         set_voice_panel_server_connected(voice_panel, true);
+        bool want_users_panel = false;
+        {
+            QReadLocker lk(&config.lock);
+            want_users_panel = config.show_users_panel;
+        }
+        if (want_users_panel && server_users_panel.widget && !server_users_panel.widget->isVisible()) {
+            server_users_panel.widget->show();
+            user_request_members();
+            QList<int> sizes = main_splitter->sizes();
+            if (sizes.size() >= 4 && sizes[3] == 0) {
+                sizes[3] = 220;
+                if (sizes[1] > 220) sizes[1] -= 110;
+                if (sizes.size() > 2 && sizes[2] > 220) sizes[2] -= 110;
+                main_splitter->setSizes(sizes);
+            }
+        }
     };
 
     on_connection_fail = [this](const QString &err) {
@@ -125,6 +151,9 @@ MainWindow::MainWindow(QWidget *parent)
             chat_area.set_room_id(0);
             chat_area.widget->hide();
         }
+        if (server_users_panel.widget) {
+            server_users_panel.widget->hide();
+        }
         if (room_container) {
             update_room_view(room_container, {});
         }
@@ -132,6 +161,9 @@ MainWindow::MainWindow(QWidget *parent)
     };
 
     on_disconnected = [this]() {
+        stream_stop_local(false);
+        stream_stop_watching(false);
+        if (stream_viewer) stream_viewer->close();
         stop_voice_channel(false);
         if (server_content) {
             server_content->hide();
@@ -140,6 +172,9 @@ MainWindow::MainWindow(QWidget *parent)
         if (chat_area.widget) {
             chat_area.set_room_id(0);
             chat_area.widget->hide();
+        }
+        if (server_users_panel.widget) {
+            server_users_panel.widget->hide();
         }
         if (room_container) {
             update_room_view(room_container, {});
@@ -210,6 +245,13 @@ MainWindow::MainWindow(QWidget *parent)
     };
 
     on_voice_state_changed = [this](bool active, uint64_t room_id, const QString &room_name) {
+        if (!active) {
+            stream_stop_local(false);
+            stream_stop_watching(false);
+            if (stream_viewer && stream_viewer->isVisible()) {
+                stream_viewer->close();
+            }
+        }
         update_voice_panel_ui(voice_panel, active, room_id, room_name);
         for (room_t &r : current_rooms) {
             for (voice_user_t &u : r.users) {
@@ -220,6 +262,64 @@ MainWindow::MainWindow(QWidget *parent)
             }
         }
         update_room_view(room_container, current_rooms);
+    };
+
+    on_voice_stream_btn_clicked = [this]() {
+        if (stream_is_active()) {
+            stream_stop_local(true);
+        } else {
+            if (voice_ui_state.current_room_id == 0) {
+                show_toast(main_panel, "Please join a voice room before streaming", "warning");
+                return;
+            }
+            open_stream_picker_popup(main_panel);
+        }
+    };
+
+    on_local_stream_state_changed = [this](bool streaming, const QString &title) {
+        update_voice_panel_stream_btn(voice_panel, streaming);
+        if (streaming) {
+            show_toast(main_panel, "Live stream started: " + title, "success");
+        } else {
+            show_toast(main_panel, "Live stream stopped", "info");
+        }
+    };
+
+    on_watch_stream_clicked = [this](uint64_t streamer_id, const QString &streamer_name, uint64_t room_id) {
+        if (voice_ui_state.current_room_id != room_id || room_id == 0) {
+            show_toast(main_panel, "Join this voice room first to watch the stream", "warning");
+            return;
+        }
+        if (!stream_viewer) {
+            stream_viewer = new StreamViewerWindow(nullptr);
+        }
+        stream_viewer->watch(streamer_id, streamer_name);
+    };
+
+    on_stream_frame_ready = [this](uint64_t streamer_id, const QImage &frame) {
+        if (stream_viewer && stream_viewer->isVisible()) {
+            stream_viewer->apply_frame(streamer_id, frame);
+        }
+    };
+
+    on_stream_info_received = [this](const stream_info_t &info) {
+        if (stream_viewer && stream_viewer->streamer_id == info.streamer_id) {
+            bool was_visible = stream_viewer->isVisible();
+            stream_viewer->apply_stream_info(info);
+            if (was_visible && !info.is_streaming) {
+                show_toast(main_panel, "Stream has ended", "info");
+            }
+        }
+    };
+
+    on_stream_local_stats = [this](uint64_t streamer_id, const stream_local_stats_t &st) {
+        if (stream_viewer && stream_viewer->isVisible()) {
+            stream_viewer->apply_local_stats(streamer_id, st);
+        }
+    };
+
+    on_stream_error = [this](const QString &err) {
+        show_toast(main_panel, err, "error");
     };
     on_active_voice_speakers_changed = [this](const QSet<uint64_t> &) {
         update_room_speaking_indicators(room_container);
@@ -238,7 +338,18 @@ MainWindow::MainWindow(QWidget *parent)
     on_runtime_avatar_ready = [this](const QString &avatar_path) {
         room_avatar_crop_cache.remove(avatar_path);
         chat_area_update_avatar(chat_area, avatar_path);
+        update_server_users_panel_avatars(server_users_panel, avatar_path);
         update_room_view(room_container, current_rooms);
+    };
+
+    on_toggle_server_users_panel = [this]() {
+        toggle_server_users_panel();
+    };
+
+    on_member_list_received = [this](const QList<member_item_t> &members) {
+        if (server_users_panel.widget) {
+            update_server_users_panel_list(server_users_panel, members, main_panel);
+        }
     };
 
     on_history_response = [this](uint64_t room_id, int count) {
@@ -357,6 +468,9 @@ void MainWindow::set_ui_style(){
         chat_area.widget->setStyleSheet(get_chat_area_qss(theme_path));
         chat_area_update_theme_icons(chat_area);
     }
+    if (server_users_panel.widget) {
+        server_users_panel.widget->setStyleSheet(get_server_users_panel_qss(theme_path));
+    }
     if (sidebar_logo) {
         sidebar_logo->setPixmap(colored_png(
             QCoreApplication::applicationDirPath() + "/assets/icons/logo.png",
@@ -388,6 +502,9 @@ void MainWindow::set_ui_style(){
     for (QWidget *tc : findChildren<QWidget*>("toast_container")) {
         tc->setStyleSheet(get_toast_qss(theme_path));
     }
+    if (stream_viewer) {
+        stream_viewer->apply_theme();
+    }
 }
 
 void MainWindow::create_title_bar(){
@@ -403,9 +520,16 @@ void MainWindow::create_title_bar(){
         QSizePolicy::Minimum
     );
 
-    QPushButton *minimize = new QPushButton("-");
+#ifdef Q_OS_WIN
+    QPushButton *minimize = new QPushButton(QString::fromUtf16(u"\uE921"));
+    QPushButton *maximize = new QPushButton(QString::fromUtf16(u"\uE922"));
+    QPushButton *close = new QPushButton(QString::fromUtf16(u"\uE8BB"));
+#else
+    QPushButton *minimize = new QPushButton("─");
     QPushButton *maximize = new QPushButton("□");
-    QPushButton *close = new QPushButton("x");
+    QPushButton *close = new QPushButton("✕");
+#endif
+    maximize->setObjectName("title_bar_maximize");
     minimize->setFocusPolicy(Qt::NoFocus);
     maximize->setFocusPolicy(Qt::NoFocus);
     close->setFocusPolicy(Qt::NoFocus);
@@ -453,7 +577,17 @@ void MainWindow::create_side_bar(){
     };
 
     QCheckBox *is_ssl = new QCheckBox("SSL Connection");
-    is_ssl->setChecked(false);
+    {
+        QReadLocker lock(&config.lock);
+        is_ssl->setChecked(config.is_ssl);
+    }
+    connect(is_ssl, &QCheckBox::toggled, [](bool checked) {
+        {
+            QWriteLocker lock(&config.lock);
+            config.is_ssl = checked;
+        }
+        write_config_async();
+    });
 
     QSpacerItem *gap = new QSpacerItem(
         0, 0,
@@ -517,8 +651,10 @@ void MainWindow::create_side_bar(){
     main_splitter->addWidget(side_bar);
 
     connect(server_search_input, &QLineEdit::returnPressed, [server_search_input, is_ssl]{
+        QString addr = server_search_input->text().trimmed();
+        if (addr.isEmpty()) return;
         server_t target{};
-        target.address = server_search_input->text();
+        target.address = addr;
         target.is_ssl = is_ssl->isChecked();
 
         {
@@ -575,13 +711,51 @@ void MainWindow::create_main_area(){
     chat_area.widget->hide();
     main_splitter->addWidget(chat_area.widget);
 
+    server_users_panel = create_server_users_panel(main_panel);
+    server_users_panel.widget->setStyleSheet(get_server_users_panel_qss(theme_path));
+    server_users_panel.widget->hide();
+    main_splitter->addWidget(server_users_panel.widget);
+
     main_splitter->setChildrenCollapsible(false);
     main_splitter->setCollapsible(0, false);
     main_splitter->setCollapsible(1, false);
     main_splitter->setCollapsible(2, false);
+    main_splitter->setCollapsible(3, false);
     main_splitter->setStretchFactor(0, 0);
     main_splitter->setStretchFactor(1, 1);
     main_splitter->setStretchFactor(2, 1);
+    main_splitter->setStretchFactor(3, 0);
+}
+
+void MainWindow::toggle_server_users_panel() {
+    if (!server_users_panel.widget) return;
+    if (server_users_panel.widget->isVisible()) {
+        server_users_panel.widget->hide();
+        {
+            QWriteLocker lk(&config.lock);
+            config.show_users_panel = false;
+        }
+        write_config_async();
+    } else {
+        if (client.state != SUCCESS) {
+            show_toast(main_panel, "Please connect to a server first", "warning");
+            return;
+        }
+        server_users_panel.widget->show();
+        {
+            QWriteLocker lk(&config.lock);
+            config.show_users_panel = true;
+        }
+        write_config_async();
+        user_request_members();
+        QList<int> sizes = main_splitter->sizes();
+        if (sizes.size() >= 4 && sizes[3] == 0) {
+            sizes[3] = 220;
+            if (sizes[1] > 220) sizes[1] -= 110;
+            if (sizes.size() > 2 && sizes[2] > 220) sizes[2] -= 110;
+            main_splitter->setSizes(sizes);
+        }
+    }
 }
 
 
@@ -679,6 +853,18 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event){
             }
             break;
         }
+        case QEvent::MouseButtonDblClick: {
+            QMouseEvent *mouse_event = static_cast<QMouseEvent *>(event);
+            if (obj == title_bar && mouse_event->button() == Qt::LeftButton) {
+                if (isMaximized()) {
+                    showNormal();
+                } else {
+                    showMaximized();
+                }
+                return true;
+            }
+            break;
+        }
         default:
             break;
         }
@@ -689,9 +875,18 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event){
 
 void MainWindow::changeEvent(QEvent *event) {
     if (event->type() == QEvent::WindowStateChange) {
+        bool max = isMaximized();
         {
             QWriteLocker lock(&config.lock);
-            config.window_maximized = isMaximized();
+            config.window_maximized = max;
+        }
+        QPushButton *max_btn = title_bar ? title_bar->findChild<QPushButton*>("title_bar_maximize") : nullptr;
+        if (max_btn) {
+#ifdef Q_OS_WIN
+            max_btn->setText(max ? QString::fromUtf16(u"\uE923") : QString::fromUtf16(u"\uE922"));
+#else
+            max_btn->setText(max ? "❐" : "□");
+#endif
         }
         QTimer::singleShot(50, [this]() {
             chat_area_update_media_sizes(chat_area);
@@ -709,7 +904,6 @@ void MainWindow::resizeEvent(QResizeEvent *event) {
         QWriteLocker lock(&config.lock);
         config.window_width = width();
         config.window_height = height();
-        config.window_maximized = false;
     }
 }
 
@@ -730,6 +924,19 @@ void MainWindow::closeEvent(QCloseEvent *event) {
 
 MainWindow::~MainWindow(){
     clear_temporary_image_cache();
+    on_voice_stream_btn_clicked = nullptr;
+    on_local_stream_state_changed = nullptr;
+    on_watch_stream_clicked = nullptr;
+    on_stream_frame_ready = nullptr;
+    on_stream_info_received = nullptr;
+    on_stream_local_stats = nullptr;
+    on_stream_error = nullptr;
+    if (stream_viewer) {
+        stream_viewer->close();
+        delete stream_viewer;
+        stream_viewer = nullptr;
+    }
+    stream_shutdown();
     on_voice_state_changed = nullptr;
     on_active_voice_speakers_changed = nullptr;
     voice_worker_shutdown(true);
@@ -746,6 +953,10 @@ MainWindow::~MainWindow(){
     on_operation_error = nullptr;
     on_server_password_required = nullptr;
     on_room_join_failed = nullptr;
+    on_member_list_received = nullptr;
+    on_member_detail_received = nullptr;
+    on_ban_list_received = nullptr;
+    on_toggle_server_users_panel = nullptr;
     on_room_joined = nullptr;
     on_room_chat_clicked = nullptr;
     on_chat_message_received = nullptr;

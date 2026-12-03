@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include <QApplication>
+#include <QTimer>
 #include "utils/asn1_parser.h"
 #include "utils/config.h"
 #include "functions/sound.h"
@@ -8,6 +9,7 @@
 #include "functions/room.h"
 #include "functions/file.h"
 #include "functions/role.h"
+#include "functions/stream.h"
 #include "common/types.h"
 #include "common/version.h"
 
@@ -77,6 +79,10 @@ int main(int argc, char *argv[]){
     voice_ui_state.vad_enabled = config.vad_enabled;
     voice_client.vad_threshold_db = config.vad_threshold_db;
     voice_ui_state.vad_threshold_db = config.vad_threshold_db;
+    voice_client.noise_suppression_enabled = config.noise_suppression_enabled;
+    voice_ui_state.noise_suppression_enabled = config.noise_suppression_enabled;
+    voice_client.noise_suppression_level = config.noise_suppression_level;
+    voice_ui_state.noise_suppression_level = config.noise_suppression_level;
 
     client.state = WAITTING_INIT;
     client.on(ASN1_EVENT::NEW_USER_CHALLENGE, do_challenge_proof);
@@ -89,6 +95,9 @@ int main(int argc, char *argv[]){
     client.on(ASN1_EVENT::USER_ROLES_LIST, receive_user_roles_list);
     client.on(ASN1_EVENT::MEMBER_LIST, receive_member_list);
     client.on(ASN1_EVENT::MEMBER_DETAIL, receive_member_detail);
+    client.on(ASN1_EVENT::STREAM_INFO, receive_stream_info);
+    client.on(ASN1_EVENT::BAN_LIST, receive_ban_list);
+    stream_init_hooks();
     client.on(ASN1_EVENT::RESPONSE, [](asn1_node element){
         uint16_t response_event = asn1_read_int(element, "response.event");
         uint16_t response_status = asn1_read_int(element, "response.status");
@@ -99,9 +108,15 @@ int main(int argc, char *argv[]){
         switch (response_event) {
             case ASN1_RESPONE_EVENT::RESPONSE_USER_CHECK_ID:
                 if (response_status == PASSWORD_REQUIRED) {
+                    if (reconnect_timer) reconnect_timer->stop();
+                    is_manual_disconnect = true;
                     if (on_server_password_required) {
                         on_server_password_required(response_msg.isEmpty() ? "Server password required" : response_msg);
                     }
+                } else if (response_status != SUCCESS) {
+                    if (reconnect_timer) reconnect_timer->stop();
+                    is_manual_disconnect = true;
+                    handle_connection_fail(response_msg.isEmpty() ? "Server rejected connection" : response_msg);
                 } else {
                     QStringList parts = response_msg.split(':');
                     uint64_t my_id = parts.value(0).toULongLong();
@@ -109,7 +124,8 @@ int main(int argc, char *argv[]){
                     QString srv_name = parts.size() > 2 ? parts.value(2) : "";
                     bool is_admin = parts.size() > 3 ? (parts.value(3).toInt() == 1) : false;
                     bool can_kick = parts.size() > 4 ? (parts.value(4).toInt() == 1) : is_admin;
-                    receive_user_check_id(response_status, my_id, my_avt, srv_name, is_admin, can_kick);
+                    bool can_ban = parts.size() > 5 ? (parts.value(5).toInt() == 1) : is_admin;
+                    receive_user_check_id(response_status, my_id, my_avt, srv_name, is_admin, can_kick, can_ban);
                 }
                 break;
             case ASN1_RESPONE_EVENT::RESPONSE_USER_CLAIM_ADMIN_PRIVILEGE:
@@ -221,9 +237,11 @@ int main(int argc, char *argv[]){
             case ASN1_RESPONE_EVENT::RESPONSE_PERMS_UPDATED: {
                 QStringList parts = response_msg.split(':');
                 bool is_admin = parts.value(0).toInt() == 1;
-                bool can_kick = parts.value(1).toInt() == 1;
+                bool can_kick = parts.size() > 1 ? (parts.value(1).toInt() == 1) : is_admin;
+                bool can_ban = parts.size() > 2 ? (parts.value(2).toInt() == 1) : is_admin;
                 client.is_admin = is_admin;
                 client.can_kick = can_kick;
+                client.can_ban = can_ban;
                 if (on_admin_status_changed) {
                     on_admin_status_changed(is_admin);
                 }
@@ -232,6 +250,43 @@ int main(int argc, char *argv[]){
                 }
                 break;
             }
+            case ASN1_RESPONE_EVENT::RESPONSE_BAN_USER:
+                if (response_status == SUCCESS) {
+                    if (on_operation_success) on_operation_success(response_msg.isEmpty() ? "User banned" : response_msg);
+                } else if (on_operation_error) {
+                    on_operation_error(response_msg.isEmpty() ? "Failed to ban user" : response_msg);
+                }
+                break;
+            case ASN1_RESPONE_EVENT::RESPONSE_UNBAN_USER:
+                if (response_status == SUCCESS) {
+                    if (on_operation_success) on_operation_success(response_msg.isEmpty() ? "Ban lifted" : response_msg);
+                } else if (on_operation_error) {
+                    on_operation_error(response_msg.isEmpty() ? "Failed to lift ban" : response_msg);
+                }
+                break;
+            case ASN1_RESPONE_EVENT::RESPONSE_BANNED:
+                if (reconnect_timer) reconnect_timer->stop();
+                is_manual_disconnect = true;
+                stop_voice_channel(false);
+                if (on_operation_error) {
+                    on_operation_error(response_msg.isEmpty() ? "You have been banned from this server." : response_msg);
+                }
+                break;
+            case ASN1_RESPONE_EVENT::RESPONSE_DELETE_USER:
+                if (response_status == SUCCESS) {
+                    if (on_operation_success) on_operation_success(response_msg.isEmpty() ? "User deleted" : response_msg);
+                } else if (on_operation_error) {
+                    on_operation_error(response_msg.isEmpty() ? "Failed to delete user" : response_msg);
+                }
+                break;
+            case ASN1_RESPONE_EVENT::RESPONSE_USER_DELETED:
+                if (reconnect_timer) reconnect_timer->stop();
+                is_manual_disconnect = true;
+                stop_voice_channel(false);
+                if (on_operation_error) {
+                    on_operation_error(response_msg.isEmpty() ? "Your account has been deleted by an administrator." : response_msg);
+                }
+                break;
             case ASN1_RESPONE_EVENT::RESPONSE_POKE_USER:
                 if (response_status == SUCCESS) {
                     if (on_operation_success) on_operation_success(response_msg.isEmpty() ? "User poked!" : response_msg);
@@ -267,6 +322,18 @@ int main(int argc, char *argv[]){
     a.installEventFilter(focus_clearer);
 
     MainWindow w;
+    bool start_maximized = false;
+    {
+        QReadLocker lock(&config.lock);
+        start_maximized = config.window_maximized;
+    }
+
     w.show();
+    if (start_maximized) {
+        QTimer::singleShot(0, &w, [&w]() {
+            w.showMaximized();
+            w.update();
+        });
+    }
     return QApplication::exec();
 }

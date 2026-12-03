@@ -306,6 +306,62 @@ inline QString get_toast_qss(const QString &path){
     ).arg(global_theme.popover, global_theme.border, global_theme.destructive, global_theme.primary, global_theme.foreground);
 }
 
+inline QString get_stream_viewer_qss(const QString &path){
+    QFile file(QCoreApplication::applicationDirPath() + "/styles/"+path+"/stream_viewer.qss");
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QString qss = QString::fromUtf8(file.readAll());
+        qss.replace("${background}", global_theme.background);
+        qss.replace("${foreground}", global_theme.foreground);
+        qss.replace("${card}", global_theme.card);
+        qss.replace("${border}", global_theme.border);
+        qss.replace("${primary}", global_theme.primary);
+        qss.replace("${secondary}", global_theme.secondary);
+        qss.replace("${accent}", global_theme.accent);
+        qss.replace("${destructive}", global_theme.destructive);
+        qss.replace("${muted_foreground}", global_theme.muted_foreground);
+        return qss;
+    }
+    return QString(
+        "#stream_viewer_window { background-color: %1; border: 2px solid %2; }"
+        "#stream_body_panel { background-color: %1; border: none; }"
+        "#stream_info_bar { background-color: %3; border: 1px solid %2; border-radius: 6px; }"
+    ).arg(global_theme.background, global_theme.border, global_theme.card);
+}
+
+inline QString get_server_users_panel_qss(const QString &path){
+    QFile file(QCoreApplication::applicationDirPath() + "/styles/"+path+"/server_users_panel.qss");
+    if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QString qss = QString::fromUtf8(file.readAll());
+        qss.replace("${muted}", global_theme.muted);
+        qss.replace("${muted_foreground}", global_theme.muted_foreground);
+        qss.replace("${foreground}", global_theme.foreground);
+        qss.replace("${background}", global_theme.background);
+        qss.replace("${border}", global_theme.border);
+        qss.replace("${input}", global_theme.input);
+        qss.replace("${card}", global_theme.card);
+        qss.replace("${popover}", global_theme.popover);
+        qss.replace("${primary}", global_theme.primary);
+        qss.replace("${primary_foreground}", global_theme.primary_foreground);
+        qss.replace("${destructive}", global_theme.destructive);
+        qss.replace("${ring}", global_theme.ring);
+        return qss;
+    }
+    return QString(
+        "QWidget#server_users_panel { background-color: %1; border-radius: 5px; }"
+        "QWidget#server_users_header { border-bottom: 1px solid %2; background-color: transparent; }"
+        "QLabel#server_users_title { font-size: 13px; font-weight: bold; color: %3; letter-spacing: 0.5px; background: transparent; }"
+        "QPushButton#server_users_close_btn { border: none; border-radius: 4px; color: %4; font-size: 13px; font-weight: bold; background: transparent; }"
+        "QPushButton#server_users_close_btn:hover { background-color: %5; color: %3; }"
+        "QScrollArea#server_users_scroll, QScrollArea#server_users_scroll > QWidget > QWidget { background: transparent; border: none; }"
+        "QLabel#server_users_section_title { font-size: 11px; font-weight: bold; color: %4; padding: 6px 4px 2px 4px; background: transparent; letter-spacing: 0.5px; }"
+        "QWidget#server_users_card { background-color: transparent; border: none; border-radius: 4px; }"
+        "QWidget#server_users_card:hover { background-color: %5; }"
+        "QLabel#server_users_avt { background: transparent; background-color: transparent; border: none; }"
+        "QLabel#role_name_lbl { font-weight: bold; font-size: 13px; color: %3; background: transparent; }"
+        "QLabel#member_status_admin { color: #eab308; font-size: 11px; font-weight: 500; background: transparent; }"
+    ).arg(global_theme.muted, global_theme.border, global_theme.foreground, global_theme.muted_foreground, global_theme.input);
+}
+
 inline QString get_emoji_picker_qss(const QString &path) {
     Q_UNUSED(path);
     return QString(

@@ -8,20 +8,37 @@
 #include <QPushButton>
 #include <QCoreApplication>
 #include <QIcon>
+#include <functional>
 #include "functions/voice.h"
 #include "utils/theme.h"
 
 struct voice_panel_t {
     QWidget *widget = nullptr;
     QLabel *room_lbl = nullptr;
+    QPushButton *disconnect_btn = nullptr;
     QPushButton *mute_btn = nullptr;
     QPushButton *deaf_btn = nullptr;
-    QPushButton *disconnect_btn = nullptr;
+    QPushButton *stream_btn = nullptr;
     bool server_connected = false;
+    bool is_streaming = false;
 };
+
+inline std::function<void()> on_voice_stream_btn_clicked = nullptr;
 
 inline void update_voice_panel_icons(voice_panel_t &vp) {
     QString icons_dir = QCoreApplication::applicationDirPath() + "/assets/icons/";
+    QColor close_col(global_theme.close.isEmpty() ? "#d13535" : global_theme.close);
+    if (vp.disconnect_btn) {
+        QColor hover_bg = close_col.darker(115);
+        vp.disconnect_btn->setStyleSheet(QString(
+            "QPushButton { background-color: %1; }"
+            "QPushButton:hover { background-color: %2; border-color: %2; }"
+        ).arg(close_col.name(), hover_bg.name()));
+        vp.disconnect_btn->setIcon(QIcon(colored_svg(
+            icons_dir + "exit_voice.svg", QColor("#ffffff"), QSize(18, 18))));
+        vp.disconnect_btn->setText("");
+        vp.disconnect_btn->setToolTip("Disconnect Voice");
+    }
     if (vp.mute_btn) {
         QString icon = voice_ui_state.is_mute ? "mic_off.svg" : "mic_on.svg";
         QColor color = voice_ui_state.is_mute ? QColor(global_theme.destructive) : QColor(global_theme.foreground);
@@ -36,6 +53,12 @@ inline void update_voice_panel_icons(voice_panel_t &vp) {
         vp.deaf_btn->setText("");
         vp.deaf_btn->setToolTip(voice_ui_state.is_deaf ? "Enable Playback" : "Disable Playback");
     }
+    if (vp.stream_btn) {
+        QColor color = vp.is_streaming ? QColor(global_theme.destructive) : QColor(global_theme.foreground);
+        vp.stream_btn->setIcon(QIcon(colored_svg(icons_dir + "stream.svg", color, QSize(18, 18))));
+        vp.stream_btn->setText("");
+        vp.stream_btn->setToolTip(vp.is_streaming ? "Stop Live Stream" : "Share Screen, Application, or Camera");
+    }
     if (vp.widget && vp.widget->parentWidget()) {
         QPushButton *sb_btn = vp.widget->parentWidget()->findChild<QPushButton*>("sidebar_settings_btn");
         if (sb_btn) {
@@ -44,6 +67,11 @@ inline void update_voice_panel_icons(voice_panel_t &vp) {
                 QColor(global_theme.foreground), QSize(18, 18))));
         }
     }
+}
+
+inline void update_voice_panel_stream_btn(voice_panel_t &vp, bool streaming) {
+    vp.is_streaming = streaming;
+    update_voice_panel_icons(vp);
 }
 
 inline voice_panel_t create_voice_panel(QWidget *parent) {
@@ -62,7 +90,14 @@ inline voice_panel_t create_voice_panel(QWidget *parent) {
 
     QHBoxLayout *btn_lay = new QHBoxLayout();
     btn_lay->setContentsMargins(0, 0, 0, 0);
-    btn_lay->setSpacing(4);
+    btn_lay->setSpacing(6);
+
+    vp.disconnect_btn = new QPushButton(vp.widget);
+    vp.disconnect_btn->setObjectName("voice_ctrl_btn");
+    vp.disconnect_btn->setFixedSize(34, 30);
+    vp.disconnect_btn->setToolTip("Disconnect Voice");
+    vp.disconnect_btn->setCursor(Qt::PointingHandCursor);
+    vp.disconnect_btn->hide();
 
     vp.mute_btn = new QPushButton(vp.widget);
     vp.mute_btn->setObjectName("voice_ctrl_btn");
@@ -76,26 +111,33 @@ inline voice_panel_t create_voice_panel(QWidget *parent) {
     vp.deaf_btn->setToolTip("Deafen Audio");
     vp.deaf_btn->setCursor(Qt::PointingHandCursor);
 
-    vp.disconnect_btn = new QPushButton("Disconnect", vp.widget);
-    vp.disconnect_btn->setObjectName("voice_dc_btn");
-    vp.disconnect_btn->setCursor(Qt::PointingHandCursor);
-    vp.disconnect_btn->hide();
+    vp.stream_btn = new QPushButton(vp.widget);
+    vp.stream_btn->setObjectName("voice_ctrl_btn");
+    vp.stream_btn->setFixedSize(34, 30);
+    vp.stream_btn->setToolTip("Share Screen, Application, or Camera");
+    vp.stream_btn->setCursor(Qt::PointingHandCursor);
+    vp.stream_btn->hide();
 
     update_voice_panel_icons(vp);
 
+    QObject::connect(vp.disconnect_btn, &QPushButton::clicked, []() {
+        stop_voice_channel(true);
+    });
     QObject::connect(vp.mute_btn, &QPushButton::clicked, []() {
         toggle_voice_mute();
     });
     QObject::connect(vp.deaf_btn, &QPushButton::clicked, []() {
         toggle_voice_deaf();
     });
-    QObject::connect(vp.disconnect_btn, &QPushButton::clicked, []() {
-        stop_voice_channel(true);
+    QObject::connect(vp.stream_btn, &QPushButton::clicked, []() {
+        if (on_voice_stream_btn_clicked) on_voice_stream_btn_clicked();
     });
 
+    btn_lay->addWidget(vp.disconnect_btn);
     btn_lay->addWidget(vp.mute_btn);
     btn_lay->addWidget(vp.deaf_btn);
-    btn_lay->addWidget(vp.disconnect_btn, 1);
+    btn_lay->addWidget(vp.stream_btn);
+    btn_lay->addStretch(1);
     btn_lay->setAlignment(Qt::AlignLeft);
     layout->addLayout(btn_lay);
 
@@ -115,8 +157,10 @@ inline void update_voice_panel_ui(voice_panel_t &vp, bool active, uint64_t room_
     if (vp.room_lbl) {
         vp.room_lbl->setText(active ? "Voice: " + room_name : "Voice controls");
     }
+    if (!active) vp.is_streaming = false;
     update_voice_panel_icons(vp);
     if (vp.disconnect_btn) vp.disconnect_btn->setVisible(active);
+    if (vp.stream_btn) vp.stream_btn->setVisible(active);
     vp.widget->show();
 }
 

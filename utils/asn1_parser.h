@@ -6,6 +6,7 @@
 #include <QTcpSocket>
 #include <QSslSocket>
 #include <QThread>
+#include <QTimer>
 #include <QMetaObject>
 #include <QDebug>
 #include <QtEndian>
@@ -26,13 +27,36 @@ public:
 
 public slots:
     void start(QString host, quint16 port) {
+        auto *timeout_timer = new QTimer(this);
+        timeout_timer->setSingleShot(true);
+        connect(timeout_timer, &QTimer::timeout, this, [this]() {
+            if (socket && socket->state() != QAbstractSocket::UnconnectedState) {
+                socket->abort();
+            }
+            emit network_error(use_ssl ? "SSL connection timed out" : "Connection timed out");
+        });
+        timeout_timer->start(10000);
+
         if (use_ssl) {
             auto *ssl_socket = new QSslSocket(this);
             socket = ssl_socket;
             connect(ssl_socket, &QSslSocket::readyRead, this, &ClientNetworkWorker::read_available);
-            connect(ssl_socket, &QSslSocket::connected, this, &ClientNetworkWorker::connected);
-            connect(ssl_socket, &QSslSocket::disconnected, this, &ClientNetworkWorker::disconnected);
-            connect(ssl_socket, &QSslSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+            connect(ssl_socket, &QSslSocket::encrypted, this, [this, timeout_timer]() {
+                timeout_timer->stop();
+                emit connected();
+            });
+            connect(ssl_socket, &QSslSocket::disconnected, this, [this, timeout_timer]() {
+                timeout_timer->stop();
+                emit disconnected();
+            });
+            connect(ssl_socket, &QSslSocket::sslErrors, this, [this, timeout_timer](const QList<QSslError> &errors) {
+                timeout_timer->stop();
+                QString msg = errors.isEmpty() ? "SSL handshake failed" : errors.first().errorString();
+                if (socket) socket->abort();
+                emit network_error("SSL error: " + msg);
+            });
+            connect(ssl_socket, &QSslSocket::errorOccurred, this, [this, timeout_timer](QAbstractSocket::SocketError) {
+                timeout_timer->stop();
                 emit network_error(socket ? socket->errorString() : QString("Connection error"));
             });
             ssl_socket->connectToHostEncrypted(host, port);
@@ -42,9 +66,16 @@ public slots:
         auto *tcp_socket = new QTcpSocket(this);
         socket = tcp_socket;
         connect(tcp_socket, &QTcpSocket::readyRead, this, &ClientNetworkWorker::read_available);
-        connect(tcp_socket, &QTcpSocket::connected, this, &ClientNetworkWorker::connected);
-        connect(tcp_socket, &QTcpSocket::disconnected, this, &ClientNetworkWorker::disconnected);
-        connect(tcp_socket, &QTcpSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
+        connect(tcp_socket, &QTcpSocket::connected, this, [this, timeout_timer]() {
+            timeout_timer->stop();
+            emit connected();
+        });
+        connect(tcp_socket, &QTcpSocket::disconnected, this, [this, timeout_timer]() {
+            timeout_timer->stop();
+            emit disconnected();
+        });
+        connect(tcp_socket, &QTcpSocket::errorOccurred, this, [this, timeout_timer](QAbstractSocket::SocketError) {
+            timeout_timer->stop();
             emit network_error(socket ? socket->errorString() : QString("Connection error"));
         });
         tcp_socket->connectToHost(host, port);
@@ -121,6 +152,7 @@ struct asn1_client{
     QString user_avatar;
     bool is_admin = false;
     bool can_kick = false;
+    bool can_ban = false;
     QThread *network_thread = nullptr;
     ClientNetworkWorker *network_worker = nullptr;
     bool network_connected = false;

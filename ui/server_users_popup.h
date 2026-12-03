@@ -62,7 +62,9 @@ inline QPopup* open_server_users_popup(QWidget *parent, int gap_x = 22, int gap_
     QString default_avt_path = QCoreApplication::applicationDirPath() + "/assets/defaults/user.png";
     QPixmap def_p(default_avt_path);
 
-    on_member_list_received = [container_ptr, parent, def_p](const QList<member_item_t> &members) {
+    auto prev_member_list_cb = on_member_list_received;
+    on_member_list_received = [container_ptr, parent, def_p, prev_member_list_cb](const QList<member_item_t> &members) {
+        if (prev_member_list_cb) prev_member_list_cb(members);
         if (!container_ptr) return;
         QVBoxLayout *lay = qobject_cast<QVBoxLayout*>(container_ptr->layout());
         if (!lay) return;
@@ -198,8 +200,8 @@ inline QPopup* open_server_users_popup(QWidget *parent, int gap_x = 22, int gap_
     };
 
     QObject::connect(close_btn, &QPushButton::clicked, popup, &QObject::deleteLater);
-    QObject::connect(popup, &QObject::destroyed, [prev_avatar_ready]() {
-        on_member_list_received = nullptr;
+    QObject::connect(popup, &QObject::destroyed, [prev_member_list_cb, prev_avatar_ready]() {
+        on_member_list_received = prev_member_list_cb;
         on_runtime_avatar_ready = prev_avatar_ready;
     });
 

@@ -185,6 +185,11 @@ QLabel#chat_msg_content {
     color: ${foreground};
 }
 
+QLabel#chat_msg_content a {
+    color: ${primary};
+    text-decoration: underline;
+}
+
 QLabel#chat_msg_image {
     border-radius: 5px;
 }
@@ -290,4 +295,56 @@ QLabel#chat_msg_image[is_placeholder="true"] {
 QLabel#chat_file_type_icon {
     font-size: 16px;
     background-color: transparent;
+}
+
+/* URL Embed Card */
+QWidget#chat_embed_card {
+    background-color: ${card};
+    border: 1px solid ${border};
+    border-left: 4px solid ${primary};
+    border-radius: 6px;
+    margin-top: 4px;
+}
+
+QWidget#chat_embed_card[platform="youtube"] {
+    border-left: 4px solid #ff0000;
+}
+
+QWidget#chat_embed_card[platform="tiktok"] {
+    border-left: 4px solid #ff0050;
+}
+
+QWidget#chat_embed_card[platform="vimeo"] {
+    border-left: 4px solid #00adef;
+}
+
+QLabel#chat_embed_site {
+    font-size: 11px;
+    font-weight: bold;
+    color: ${muted_foreground};
+    background: transparent;
+    letter-spacing: 0.3px;
+}
+
+QLabel#chat_embed_title {
+    font-size: 13px;
+    font-weight: bold;
+    color: ${primary};
+    background: transparent;
+}
+
+QLabel#chat_embed_title:hover {
+    text-decoration: underline;
+}
+
+QLabel#chat_embed_desc {
+    font-size: 12px;
+    color: ${foreground};
+    background: transparent;
+}
+
+QLabel#chat_embed_media {
+    background: transparent;
+    border-radius: 6px;
+    margin-top: 4px;
 }

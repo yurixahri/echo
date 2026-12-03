@@ -16,6 +16,13 @@
 #include <QApplication>
 #include <QRegularExpression>
 #include <functional>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#endif
 #include "utils/asn1_parser.h"
 #include "common/types.h"
 
@@ -66,14 +73,27 @@ inline void open_local_file_detached(const QString &file_path) {
 inline void show_in_file_manager(const QString &file_path) {
     if (file_path.isEmpty()) return;
     QThreadPool::globalInstance()->start([file_path]() {
+        QFileInfo fi(file_path);
 #ifdef Q_OS_WIN
         QString native_path = QDir::toNativeSeparators(file_path);
-        QFileInfo fi(native_path);
-        if (fi.exists()) {
-            QString cmd = QString("explorer.exe /select,\"%1\"").arg(native_path);
-            QProcess::startDetached(cmd);
-        } else if (fi.dir().exists()) {
-            QDesktopServices::openUrl(QUrl::fromLocalFile(fi.dir().absolutePath()));
+        if (fi.exists() && !fi.isDir()) {
+            HRESULT co_init = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            PIDLIST_ABSOLUTE pidl = ILCreateFromPathW(reinterpret_cast<LPCWSTR>(native_path.utf16()));
+            if (pidl) {
+                HRESULT hr = SHOpenFolderAndSelectItems(pidl, 0, NULL, 0);
+                ILFree(pidl);
+                if (SUCCEEDED(hr)) {
+                    if (SUCCEEDED(co_init)) CoUninitialize();
+                    return;
+                }
+            }
+            if (SUCCEEDED(co_init)) CoUninitialize();
+        }
+
+        // Fallback: directly open the containing directory
+        QString dir_path = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+        if (QDir(dir_path).exists()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir_path));
         }
 #elif defined(Q_OS_MAC)
         QStringList args;
@@ -83,7 +103,8 @@ inline void show_in_file_manager(const QString &file_path) {
              << "-e" << "end tell";
         QProcess::startDetached("osascript", args);
 #else
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(file_path).absolutePath()));
+        QString dir_path = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir_path));
 #endif
     });
 }

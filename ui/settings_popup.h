@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSlider>
 #include <QStackedWidget>
@@ -220,6 +221,37 @@ inline QWidget* create_voice_settings_page() {
     layout->addWidget(vad_slider);
 
     layout->addSpacing(10);
+    QCheckBox *ns_checkbox = new QCheckBox("Enable Noise Suppression");
+    ns_checkbox->setChecked(voice_ui_state.noise_suppression_enabled);
+
+    QLabel *ns_label = new QLabel(QString("Noise suppression strength: %1%").arg(voice_ui_state.noise_suppression_level));
+    ns_label->setObjectName("popup_muted_lbl");
+    ns_label->setEnabled(voice_ui_state.noise_suppression_enabled);
+
+    QSlider *ns_slider = new QSlider(Qt::Horizontal);
+    ns_slider->setRange(1, 100);
+    ns_slider->setValue(voice_ui_state.noise_suppression_level);
+    ns_slider->setEnabled(voice_ui_state.noise_suppression_enabled);
+
+    QObject::connect(ns_checkbox, &QCheckBox::toggled, [ns_slider, ns_label](bool checked) {
+        ns_slider->setEnabled(checked);
+        ns_label->setEnabled(checked);
+        voice_set_noise_suppression_enabled(checked);
+    });
+
+    QObject::connect(ns_slider, &QSlider::valueChanged, [ns_label](int val) {
+        ns_label->setText(QString("Noise suppression strength: %1%").arg(val));
+        voice_set_noise_suppression_level(val, false);
+    });
+    QObject::connect(ns_slider, &QSlider::sliderReleased, [ns_slider]() {
+        voice_set_noise_suppression_level(ns_slider->value(), true);
+    });
+
+    layout->addWidget(ns_checkbox);
+    layout->addWidget(ns_label);
+    layout->addWidget(ns_slider);
+
+    layout->addSpacing(10);
     QLabel *test_section = new QLabel("Microphone Test");
     test_section->setObjectName("popup_section_title");
     layout->addWidget(test_section);
@@ -364,6 +396,288 @@ inline QWidget* create_audio_settings_page() {
     return page;
 }
 
+inline QWidget* create_stream_settings_page() {
+    QWidget *page = new QWidget();
+    QVBoxLayout *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(8);
+
+    QLabel *title = new QLabel("Encoder Settings (OBS Style)");
+    title->setObjectName("popup_section_title");
+    layout->addWidget(title);
+
+    QLabel *hint = new QLabel("Auto selects your GPU encoder (AMD AMF / NVIDIA NVENC / Intel QSV) if available, with CPU x264 fallback.");
+    hint->setObjectName("popup_muted_lbl");
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
+    auto make_row_label = [layout](const QString &text) {
+        QLabel *lbl = new QLabel(text);
+        lbl->setObjectName("popup_muted_lbl");
+        layout->addWidget(lbl);
+    };
+
+    // 1. Video Encoder
+    make_row_label("Video Encoder");
+    QComboBox *enc_cb = new QComboBox();
+    enc_cb->setFixedHeight(32);
+    style_combobox(enc_cb);
+    enc_cb->addItem("Auto (GPU -> CPU Fallback)", "auto");
+    enc_cb->addItem("H264/AVC (AMD AMF - h264_amf)", "h264_amf");
+    enc_cb->addItem("H264/AVC (NVIDIA NVENC - h264_nvenc)", "h264_nvenc");
+    enc_cb->addItem("H264/AVC (Intel QSV - h264_qsv)", "h264_qsv");
+    enc_cb->addItem("Software x264 (libx264)", "libx264");
+    enc_cb->addItem("MPEG4 (Lightweight)", "mpeg4");
+    layout->addWidget(enc_cb);
+
+    // 2. Rate Control & Quality Preset
+    QHBoxLayout *rq_row = new QHBoxLayout();
+    rq_row->setSpacing(8);
+
+    QVBoxLayout *rc_col = new QVBoxLayout();
+    rc_col->setSpacing(3);
+    QLabel *rc_lbl = new QLabel("Rate Control Method");
+    rc_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *rc_cb = new QComboBox();
+    rc_cb->setFixedHeight(30);
+    style_combobox(rc_cb);
+    rc_cb->addItem("Constant Bitrate (CBR)", "cbr");
+    rc_cb->addItem("Variable Bitrate (VBR)", "vbr");
+    rc_cb->addItem("Constant QP (CQP)", "cqp");
+    rc_col->addWidget(rc_lbl);
+    rc_col->addWidget(rc_cb);
+
+    QVBoxLayout *qual_col = new QVBoxLayout();
+    qual_col->setSpacing(3);
+    QLabel *qual_lbl = new QLabel("Quality Preset");
+    qual_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *qual_cb = new QComboBox();
+    qual_cb->setFixedHeight(30);
+    style_combobox(qual_cb);
+    qual_cb->addItem("Speed (Lowest Latency)", "speed");
+    qual_cb->addItem("Balanced", "balanced");
+    qual_cb->addItem("Quality", "quality");
+    qual_col->addWidget(qual_lbl);
+    qual_col->addWidget(qual_cb);
+
+    rq_row->addLayout(rc_col, 1);
+    rq_row->addLayout(qual_col, 1);
+    layout->addLayout(rq_row);
+
+    // 3. Target Bitrate, Keyframe Interval, Profile
+    QHBoxLayout *bkp_row = new QHBoxLayout();
+    bkp_row->setSpacing(8);
+
+    QVBoxLayout *br_col = new QVBoxLayout();
+    br_col->setSpacing(3);
+    QLabel *br_lbl = new QLabel("Target Bitrate (kbps)");
+    br_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *br_cb = new QComboBox();
+    br_cb->setFixedHeight(30);
+    style_combobox(br_cb);
+    br_cb->addItem("1000", 1000);
+    br_cb->addItem("2000", 2000);
+    br_cb->addItem("3500", 3500);
+    br_cb->addItem("5000", 5000);
+    br_cb->addItem("7500", 7500);
+    br_cb->addItem("10000", 10000);
+    br_col->addWidget(br_lbl);
+    br_col->addWidget(br_cb);
+
+    QVBoxLayout *gop_col = new QVBoxLayout();
+    gop_col->setSpacing(3);
+    QLabel *gop_lbl = new QLabel("Keyframe Interval");
+    gop_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *gop_cb = new QComboBox();
+    gop_cb->setFixedHeight(30);
+    style_combobox(gop_cb);
+    gop_cb->addItem("1.000 s", 1);
+    gop_cb->addItem("2.000 s", 2);
+    gop_cb->addItem("3.000 s", 3);
+    gop_cb->addItem("5.000 s", 5);
+    gop_col->addWidget(gop_lbl);
+    gop_col->addWidget(gop_cb);
+
+    QVBoxLayout *prof_col = new QVBoxLayout();
+    prof_col->setSpacing(3);
+    QLabel *prof_lbl = new QLabel("Profile");
+    prof_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *prof_cb = new QComboBox();
+    prof_cb->setFixedHeight(30);
+    style_combobox(prof_cb);
+    prof_cb->addItem("baseline", "baseline");
+    prof_cb->addItem("main", "main");
+    prof_cb->addItem("high", "high");
+    prof_col->addWidget(prof_lbl);
+    prof_col->addWidget(prof_cb);
+
+    bkp_row->addLayout(br_col, 1);
+    bkp_row->addLayout(gop_col, 1);
+    bkp_row->addLayout(prof_col, 1);
+    layout->addLayout(bkp_row);
+
+    // 4. Filler Data (CBR)
+    QCheckBox *filler_cb = new QCheckBox("Filler Data (Strict CBR padding)");
+    filler_cb->setCursor(Qt::PointingHandCursor);
+    layout->addWidget(filler_cb);
+
+    // 5. CQP slider (used when Rate Control == CQP)
+    QHBoxLayout *qp_hdr = new QHBoxLayout();
+    QLabel *qp_lbl = new QLabel("CQP Level (14 = High Quality, 28 = Lightweight)");
+    qp_lbl->setObjectName("popup_muted_lbl");
+    QLabel *qp_val_lbl = new QLabel("18");
+    qp_val_lbl->setObjectName("popup_muted_lbl");
+    qp_hdr->addWidget(qp_lbl, 1);
+    qp_hdr->addWidget(qp_val_lbl, 0);
+    layout->addLayout(qp_hdr);
+
+    QSlider *qp_slider = new QSlider(Qt::Horizontal);
+    qp_slider->setRange(10, 35);
+    layout->addWidget(qp_slider);
+
+    // 6. Capture Method & Scale Filter
+    QHBoxLayout *cs_row = new QHBoxLayout();
+    cs_row->setSpacing(8);
+
+    QVBoxLayout *cap_col = new QVBoxLayout();
+    cap_col->setSpacing(3);
+    QLabel *cap_lbl = new QLabel("Capture Method");
+    cap_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *cap_cb = new QComboBox();
+    cap_cb->setFixedHeight(30);
+    style_combobox(cap_cb);
+    cap_cb->addItem("Auto (DXGI -> GDI)", "auto");
+    cap_cb->addItem("DXGI (60 FPS GPU)", "dxgi");
+    cap_cb->addItem("GDI (Legacy)", "gdi");
+    cap_col->addWidget(cap_lbl);
+    cap_col->addWidget(cap_cb);
+
+    QVBoxLayout *scale_col = new QVBoxLayout();
+    scale_col->setSpacing(3);
+    QLabel *scale_lbl = new QLabel("Scale Filter (swscale)");
+    scale_lbl->setObjectName("popup_muted_lbl");
+    QComboBox *scale_cb = new QComboBox();
+    scale_cb->setFixedHeight(30);
+    style_combobox(scale_cb);
+    scale_cb->addItem("Point (Fastest)", "point");
+    scale_cb->addItem("Fast Bilinear", "fast_bilinear");
+    scale_cb->addItem("Bilinear (Sharper)", "bilinear");
+    scale_col->addWidget(scale_lbl);
+    scale_col->addWidget(scale_cb);
+
+    cs_row->addLayout(cap_col, 1);
+    cs_row->addLayout(scale_col, 1);
+    layout->addLayout(cs_row);
+
+    // 7. Extra x264-params (optional)
+    make_row_label("Extra x264 Options (Optional)");
+    QLineEdit *extra_edit = new QLineEdit();
+    extra_edit->setPlaceholderText("key=val:key2=val2");
+    extra_edit->setFixedHeight(30);
+    layout->addWidget(extra_edit);
+
+    // 8. Reset Defaults
+    QPushButton *reset_btn = new QPushButton("Reset Stream Defaults (OBS CBR)");
+    reset_btn->setObjectName("popup_secondary_btn");
+    reset_btn->setCursor(Qt::PointingHandCursor);
+    reset_btn->setFixedHeight(30);
+    layout->addWidget(reset_btn);
+
+    auto load_from_config = [=]() {
+        QReadLocker lk(&config.lock);
+        int i = enc_cb->findData(config.stream_encoder);
+        enc_cb->setCurrentIndex(i >= 0 ? i : 0);
+        i = rc_cb->findData(config.stream_rate_control);
+        rc_cb->setCurrentIndex(i >= 0 ? i : 0);
+        i = qual_cb->findData(config.stream_quality_preset);
+        qual_cb->setCurrentIndex(i >= 0 ? i : 1);
+        i = br_cb->findData(config.stream_target_bitrate);
+        br_cb->setCurrentIndex(i >= 0 ? i : 3);
+        i = gop_cb->findData(config.stream_gop_seconds);
+        gop_cb->setCurrentIndex(i >= 0 ? i : 1);
+        i = prof_cb->findData(config.stream_profile);
+        prof_cb->setCurrentIndex(i >= 0 ? i : 1);
+        filler_cb->setChecked(config.stream_filler_data);
+        qp_slider->setValue(qBound(10, config.stream_qpmin, 35));
+        qp_val_lbl->setText(QString::number(qp_slider->value()));
+        i = cap_cb->findData(config.stream_capture_mode);
+        cap_cb->setCurrentIndex(i >= 0 ? i : 0);
+        i = scale_cb->findData(config.stream_scale_filter);
+        scale_cb->setCurrentIndex(i >= 0 ? i : 1);
+        extra_edit->setText(config.stream_extra_x264_params);
+    };
+
+    load_from_config();
+
+    QObject::connect(enc_cb, qOverload<int>(&QComboBox::currentIndexChanged), [enc_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_encoder = enc_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(rc_cb, qOverload<int>(&QComboBox::currentIndexChanged), [rc_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_rate_control = rc_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(qual_cb, qOverload<int>(&QComboBox::currentIndexChanged), [qual_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_quality_preset = qual_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(br_cb, qOverload<int>(&QComboBox::currentIndexChanged), [br_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_target_bitrate = br_cb->currentData().toInt(); }
+        write_config_async();
+    });
+    QObject::connect(gop_cb, qOverload<int>(&QComboBox::currentIndexChanged), [gop_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_gop_seconds = gop_cb->currentData().toInt(); }
+        write_config_async();
+    });
+    QObject::connect(prof_cb, qOverload<int>(&QComboBox::currentIndexChanged), [prof_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_profile = prof_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(filler_cb, &QCheckBox::toggled, [](bool checked) {
+        { QWriteLocker lk(&config.lock); config.stream_filler_data = checked; }
+        write_config_async();
+    });
+    QObject::connect(qp_slider, &QSlider::valueChanged, [qp_val_lbl](int val) {
+        qp_val_lbl->setText(QString::number(val));
+        { QWriteLocker lk(&config.lock); config.stream_qpmin = val; }
+        write_config_async();
+    });
+    QObject::connect(cap_cb, qOverload<int>(&QComboBox::currentIndexChanged), [cap_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_capture_mode = cap_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(scale_cb, qOverload<int>(&QComboBox::currentIndexChanged), [scale_cb](int) {
+        { QWriteLocker lk(&config.lock); config.stream_scale_filter = scale_cb->currentData().toString(); }
+        write_config_async();
+    });
+    QObject::connect(extra_edit, &QLineEdit::editingFinished, [extra_edit]() {
+        { QWriteLocker lk(&config.lock); config.stream_extra_x264_params = extra_edit->text().trimmed(); }
+        write_config_async();
+    });
+    QObject::connect(reset_btn, &QPushButton::clicked, [load_from_config]() {
+        {
+            QWriteLocker lk(&config.lock);
+            config.stream_encoder = "auto";
+            config.stream_rate_control = "cbr";
+            config.stream_quality_preset = "balanced";
+            config.stream_target_bitrate = 5000;
+            config.stream_gop_seconds = 2;
+            config.stream_profile = "main";
+            config.stream_filler_data = false;
+            config.stream_qpmin = 18;
+            config.stream_threads = 4;
+            config.stream_capture_mode = "auto";
+            config.stream_scale_filter = "fast_bilinear";
+            config.stream_extra_x264_params.clear();
+        }
+        write_config_async();
+        load_from_config();
+    });
+
+    layout->addStretch(1);
+    return page;
+}
+
 inline QWidget* create_about_settings_page() {
     QWidget *page = new QWidget();
     QVBoxLayout *layout = new QVBoxLayout(page);
@@ -377,6 +691,10 @@ inline QWidget* create_about_settings_page() {
     QLabel *version_lbl = new QLabel(QString("Version: %1").arg(ECHO_VERSION));
     version_lbl->setObjectName("popup_muted_lbl");
     layout->addWidget(version_lbl);
+
+    QLabel *qt_ver_lbl = new QLabel(QString("Qt Version: %1").arg(QString::fromLatin1(qVersion())));
+    qt_ver_lbl->setObjectName("popup_muted_lbl");
+    layout->addWidget(qt_ver_lbl);
 
     QLabel *desc_lbl = new QLabel("Private, server-authoritative voice call & chat application.");
     desc_lbl->setObjectName("popup_muted_lbl");
@@ -427,22 +745,30 @@ inline QWidget* create_about_settings_page() {
         action_btn->hide();
 
         QNetworkAccessManager *nam = new QNetworkAccessManager(page);
-        QNetworkRequest req(QUrl("https://api.github.com/repos/yurixahri/echo/releases/latest"));
+        QNetworkRequest req{QUrl("https://api.github.com/repos/yurixahri/echo/releases/latest")};
         req.setHeader(QNetworkRequest::UserAgentHeader, "Echo-Client");
         req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 
 
         QNetworkReply *reply = nam->get(req);
-        QObject::connect(reply, &QNetworkReply::finished, [check_update_btn, update_status, action_btn, reply, nam]() {
-            check_update_btn->setEnabled(true);
-            check_update_btn->setText("Check for Updates");
+        QPointer<QPushButton> btn_ptr(check_update_btn);
+        QPointer<QLabel> status_ptr(update_status);
+        QPointer<QPushButton> act_ptr(action_btn);
+        QObject::connect(reply, &QNetworkReply::finished, page, [btn_ptr, status_ptr, act_ptr, reply, nam]() {
+            if (!btn_ptr || !status_ptr || !act_ptr) {
+                reply->deleteLater();
+                nam->deleteLater();
+                return;
+            }
+            btn_ptr->setEnabled(true);
+            btn_ptr->setText("Check for Updates");
 
             if (reply->error() != QNetworkReply::NoError) {
-                update_status->setText("No releases found or network error. You can visit releases directly:");
-                action_btn->setText("Open GitHub Releases");
-                action_btn->show();
-                action_btn->disconnect(SIGNAL(clicked()));
-                QObject::connect(action_btn, &QPushButton::clicked, []() {
+                status_ptr->setText("No releases found or network error. You can visit releases directly:");
+                act_ptr->setText("Open GitHub Releases");
+                act_ptr->show();
+                act_ptr->disconnect(SIGNAL(clicked()));
+                QObject::connect(act_ptr, &QPushButton::clicked, []() {
                     QDesktopServices::openUrl(QUrl("https://github.com/yurixahri/echo/releases"));
                 });
             } else {
@@ -467,20 +793,20 @@ inline QWidget* create_about_settings_page() {
                 bool is_newer = (remote_v > local_v);
 
                 if (!tag.isEmpty() && is_newer) {
-                    update_status->setText("New version available: " + tag);
-                    update_status->setStyleSheet("color: " + global_theme.primary + "; font-size: 11px;");
+                    status_ptr->setText("New version available: " + tag);
+                    status_ptr->setStyleSheet("color: " + global_theme.primary + "; font-size: 11px;");
 
-                    action_btn->setText("Download " + tag);
-                    action_btn->show();
-                    action_btn->disconnect(SIGNAL(clicked()));
+                    act_ptr->setText("Download " + tag);
+                    act_ptr->show();
+                    act_ptr->disconnect(SIGNAL(clicked()));
 
-                    QObject::connect(action_btn, &QPushButton::clicked, []() {
+                    QObject::connect(act_ptr, &QPushButton::clicked, []() {
                         QDesktopServices::openUrl(QUrl("https://github.com/yurixahri/echo/releases"));
                     });
                 } else {
-                    update_status->setText(QString("You are using the latest version (%1).").arg(ECHO_VERSION));
-                    update_status->setStyleSheet("color: " + global_theme.muted_foreground + "; font-size: 11px;");
-                    action_btn->hide();
+                    status_ptr->setText(QString("You are using the latest version (%1).").arg(ECHO_VERSION));
+                    status_ptr->setStyleSheet("color: " + global_theme.muted_foreground + "; font-size: 11px;");
+                    act_ptr->hide();
                 }
             }
             reply->deleteLater();
@@ -519,6 +845,7 @@ inline QPopup* open_settings_popup(QWidget *parent, int gap_x = 20, int gap_y = 
     pages->addWidget(make_settings_scroll_page(create_general_settings_page()));
     pages->addWidget(make_settings_scroll_page(create_voice_settings_page()));
     pages->addWidget(make_settings_scroll_page(create_audio_settings_page()));
+    pages->addWidget(make_settings_scroll_page(create_stream_settings_page()));
     pages->addWidget(make_settings_scroll_page(create_about_settings_page()));
 
     QVBoxLayout *navigation_layout = new QVBoxLayout();
@@ -527,7 +854,7 @@ inline QPopup* open_settings_popup(QWidget *parent, int gap_x = 20, int gap_y = 
     QButtonGroup *section_group = new QButtonGroup(content);
     section_group->setExclusive(true);
 
-    const QStringList section_names = {"General", "Voice", "Audio", "About"};
+    const QStringList section_names = {"General", "Voice", "Audio", "Stream", "About"};
     for (int i = 0; i < section_names.size(); ++i) {
         QPushButton *section_button = new QPushButton(section_names[i]);
         section_button->setObjectName("settings_nav_btn");

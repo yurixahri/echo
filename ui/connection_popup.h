@@ -37,6 +37,8 @@ inline QPopup* show_loading_popup(QWidget *parent, const QString &text = "Connec
     popup->panel->setLayout(layout);
 
     QObject::connect(cancel_btn, &QPushButton::clicked, popup, [popup]() {
+        is_manual_disconnect = true;
+        if (reconnect_timer) reconnect_timer->stop();
         asn1_client_stop_network();
         client.state = FAILED;
         popup->deleteLater();

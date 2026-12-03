@@ -41,6 +41,7 @@
 #include "ui/user_roles_popup.h"
 #include "ui/user_info_popup.h"
 #include "ui/toast.h"
+#include "ui/chat_embed.h"
 
 struct chat_rate_limiter_t {
     QList<qint64> timestamps;
@@ -332,6 +333,14 @@ protected:
                         }
                     }
                 });
+
+                QString cached_img = get_cached_file_path(p);
+                if (!cached_img.isEmpty() && QFile::exists(cached_img)) {
+                    QAction *folder_act = menu.addAction("Open Containing Folder");
+                    QObject::connect(folder_act, &QAction::triggered, [cached_img]() {
+                        show_in_file_manager(cached_img);
+                    });
+                }
 
                 menu.exec(me->globalPosition().toPoint());
                 return true;
@@ -899,9 +908,20 @@ inline QWidget* create_chat_bubble(chat_area_t &chat, uint64_t msg_id, bool is_m
         int text_ideal_w = qMin(max_w, qCeil(measure_doc.idealWidth()) + 12);
 
         content_lbl->setMaximumWidth(max_w);
+        bubble_layout->addWidget(content_lbl);
+
+        QString first_url = extract_first_url(content);
+        if (!first_url.isEmpty()) {
+            QWidget *embed_card = create_url_embed_widget(first_url, bubble_widget, max_w);
+            if (embed_card) {
+                bubble_layout->addWidget(embed_card);
+                int embed_w = qBound(220, max_w, 380);
+                text_ideal_w = qMax(text_ideal_w, embed_w);
+            }
+        }
+
         bubble_widget->setProperty("text_ideal_w", text_ideal_w);
         ideal_w = text_ideal_w;
-        bubble_layout->addWidget(content_lbl);
     } else if (msg_type == MESSAGE_TYPE::IMAGE) {
         QLabel *img_lbl = new QLabel(bubble_widget);
         img_lbl->setObjectName("chat_msg_image");
@@ -1028,9 +1048,19 @@ inline QWidget* create_chat_bubble(chat_area_t &chat, uint64_t msg_id, bool is_m
                 }
             });
         } else {
+            QString cached = get_cached_file_path(clean_content);
+            if (!cached.isEmpty() && QFile::exists(cached)) {
+                QAction *open_act = menu.addAction(msg_type == MESSAGE_TYPE::VIDEO ? "Play" : "Open");
+                QObject::connect(open_act, &QAction::triggered, [cached]() {
+                    open_local_file_detached(cached);
+                });
+                QAction *folder_act = menu.addAction("Open Containing Folder");
+                QObject::connect(folder_act, &QAction::triggered, [cached]() {
+                    show_in_file_manager(cached);
+                });
+            }
             QAction *copy_act = menu.addAction("Copy File Path");
-            QObject::connect(copy_act, &QAction::triggered, [clean_content]() {
-                QString cached = get_cached_file_path(clean_content);
+            QObject::connect(copy_act, &QAction::triggered, [clean_content, cached]() {
                 QApplication::clipboard()->setText(cached.isEmpty() ? clean_content : cached);
             });
         }
@@ -1617,6 +1647,7 @@ inline void chat_area_update_theme_icons(chat_area_t &chat) {
         chat.emoji_btn->setIcon(QIcon(colored_svg(icons_dir + "emoji.svg", fg, QSize(14, 14))));
     }
     if (chat.messages_container) {
+        update_all_chat_embed_themes(chat.messages_container);
         for (QLabel *lbl : chat.messages_container->findChildren<QLabel*>("chat_msg_content")) {
             QString raw = lbl->property("raw_content").toString();
             if (!raw.isEmpty()) {

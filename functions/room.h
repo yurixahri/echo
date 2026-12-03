@@ -219,6 +219,7 @@ inline QList<room_t> parse_room_list(asn1_node element) {
             user.avatar = asn1_read_string(element, (user_prefix + ".avatar").toUtf8().constData());
             user.is_mute = asn1_read_bool(element, (user_prefix + ".is-mute").toUtf8().constData());
             user.is_deaf = asn1_read_bool(element, (user_prefix + ".is-deaf").toUtf8().constData());
+            user.is_streaming = asn1_read_bool(element, (user_prefix + ".is-streaming").toUtf8().constData());
             room.users.append(user);
             u_idx++;
         }

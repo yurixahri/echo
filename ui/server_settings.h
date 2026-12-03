@@ -9,6 +9,7 @@
 #include "functions/room.h"
 #include "ui/popup.h"
 #include "ui/roles_popup.h"
+#include "ui/ban_list_popup.h"
 #include "ui/server_users_popup.h"
 #include "utils/theme.h"
 
@@ -75,6 +76,13 @@ inline QPopup* open_server_settings_popup(QWidget *parent, int gap_x = 20, int g
     manage_roles_btn->setEnabled(is_admin);
     layout->addWidget(manage_roles_btn);
 
+    QPushButton *manage_bans_btn = new QPushButton("Manage Banned Users...");
+    manage_bans_btn->setObjectName("popup_secondary_btn");
+    manage_bans_btn->setCursor(Qt::PointingHandCursor);
+    manage_bans_btn->setFixedHeight(32);
+    manage_bans_btn->setEnabled(is_admin || client.can_ban);
+    layout->addWidget(manage_bans_btn);
+
     QHBoxLayout *btn_layout = new QHBoxLayout();
     btn_layout->setSpacing(8);
 
@@ -140,6 +148,9 @@ inline QPopup* open_server_settings_popup(QWidget *parent, int gap_x = 20, int g
     QObject::connect(name_input, &QLineEdit::returnPressed, popup, submit_settings);
     QObject::connect(manage_roles_btn, &QPushButton::clicked, [parent]() {
         open_roles_popup(parent);
+    });
+    QObject::connect(manage_bans_btn, &QPushButton::clicked, [parent]() {
+        open_ban_list_popup(parent);
     });
 
     popup->raise();

@@ -33,6 +33,209 @@
 #include "functions/room.h"
 #include "functions/sound.h"
 
+struct voice_stream_target_t {
+    QMutex mutex;
+    bool active = false;
+    uint64_t user_id = 0;
+    uint64_t room_id = 0;
+    QHostAddress address;
+    quint16 port = 0;
+    uint32_t tx_seq = 0;
+};
+
+inline voice_stream_target_t voice_stream_target;
+inline std::function<void(uint64_t streamer_id, const QByteArray &payload)> on_stream_video_datagram = nullptr;
+inline std::function<void(uint64_t streamer_id, const QByteArray &payload)> on_stream_audio_datagram = nullptr;
+inline std::function<void(uint64_t requester_id)> on_stream_keyframe_requested = nullptr;
+constexpr int STREAM_MAX_UDP_PAYLOAD = 1400;
+
+// Real-time 48kHz Mono Noise Suppressor (85Hz 2nd-order HPF + 512-pt STFT Wiener spectral subtraction)
+struct voice_noise_suppressor_t {
+    static constexpr int N = 512;
+    static constexpr int HOP = 256;
+    static constexpr int BINS = N / 2 + 1;
+
+    // 85 Hz Butterworth 2nd-order high-pass filter @ 48 kHz
+    double hp_x1 = 0.0, hp_x2 = 0.0, hp_y1 = 0.0, hp_y2 = 0.0;
+    double hp_b0 = 0.99216, hp_b1 = -1.98432, hp_b2 = 0.99216;
+    double hp_a1 = -1.98426, hp_a2 = 0.98438;
+
+    float win[N]{};
+    float in_fifo[N]{};
+    float out_overlap[HOP]{};
+    float out_fifo[N + HOP]{};
+    int in_pos = 0;
+    int out_avail = 0;
+
+    float noise_psd[BINS]{};
+    float prev_gain[BINS]{};
+    int init_frames = 0;
+    bool initialized = false;
+
+    voice_noise_suppressor_t() {
+        constexpr double kPi = 3.14159265358979323846;
+        for (int i = 0; i < N; ++i) {
+            win[i] = static_cast<float>(std::sin(kPi * i / static_cast<double>(N))); // sqrt-Hann (COLA for 50% overlap)
+        }
+        reset();
+    }
+
+    void reset() {
+        hp_x1 = hp_x2 = hp_y1 = hp_y2 = 0.0;
+        std::memset(in_fifo, 0, sizeof(in_fifo));
+        std::memset(out_overlap, 0, sizeof(out_overlap));
+        std::memset(out_fifo, 0, sizeof(out_fifo));
+        for (int k = 0; k < BINS; ++k) {
+            noise_psd[k] = 1e-6f;
+            prev_gain[k] = 1.0f;
+        }
+        in_pos = 0;
+        out_avail = 0;
+        init_frames = 0;
+        initialized = false;
+    }
+
+    static void fft512(float *re, float *im, bool inverse) {
+        // Bit-reversal permutation
+        for (int i = 1, j = 0; i < N; ++i) {
+            int bit = N >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                std::swap(re[i], re[j]);
+                std::swap(im[i], im[j]);
+            }
+        }
+        constexpr double kPi = 3.14159265358979323846;
+        for (int len = 2; len <= N; len <<= 1) {
+            double ang = (inverse ? 2.0 : -2.0) * kPi / static_cast<double>(len);
+            float wlen_r = static_cast<float>(std::cos(ang));
+            float wlen_i = static_cast<float>(std::sin(ang));
+            for (int i = 0; i < N; i += len) {
+                float wr = 1.0f, wi = 0.0f;
+                int half = len >> 1;
+                for (int j = 0; j < half; ++j) {
+                    float ur = re[i + j];
+                    float ui = im[i + j];
+                    float vr = re[i + j + half] * wr - im[i + j + half] * wi;
+                    float vi = re[i + j + half] * wi + im[i + j + half] * wr;
+                    re[i + j] = ur + vr;
+                    im[i + j] = ui + vi;
+                    re[i + j + half] = ur - vr;
+                    im[i + j + half] = ui - vi;
+                    float nwr = wr * wlen_r - wi * wlen_i;
+                    wi = wr * wlen_i + wi * wlen_r;
+                    wr = nwr;
+                }
+            }
+        }
+        if (inverse) {
+            constexpr float inv_n = 1.0f / static_cast<float>(N);
+            for (int i = 0; i < N; ++i) {
+                re[i] *= inv_n;
+                im[i] *= inv_n;
+            }
+        }
+    }
+
+    void process_hop(int level_pct) {
+        float re[N], im[N];
+        for (int i = 0; i < N; ++i) {
+            re[i] = in_fifo[i] * win[i];
+            im[i] = 0.0f;
+        }
+        fft512(re, im, false);
+
+        float s = qBound(1, level_pct, 100) / 100.0f;
+        float oversub = 0.8f + 2.4f * s;         // 0.8 .. 3.2
+        float gain_floor = 0.35f - 0.31f * s;    // 0.35 (-9 dB) .. 0.04 (-28 dB)
+
+        // Compute frame energy vs noise floor to gate noise adaptation during speech
+        float total_p = 0.0f, total_n = 0.0f;
+        float psd[BINS];
+        for (int k = 0; k < BINS; ++k) {
+            psd[k] = re[k] * re[k] + im[k] * im[k];
+            total_p += psd[k];
+            total_n += noise_psd[k];
+        }
+
+        if (!initialized) {
+            init_frames++;
+            float alpha = 1.0f / static_cast<float>(init_frames);
+            for (int k = 0; k < BINS; ++k) {
+                noise_psd[k] = (1.0f - alpha) * noise_psd[k] + alpha * psd[k];
+            }
+            if (init_frames >= 12) initialized = true;
+        } else {
+            bool likely_speech = (total_p > total_n * 2.5f);
+            for (int k = 0; k < BINS; ++k) {
+                if (psd[k] < noise_psd[k]) {
+                    // Track downward quickly so noise estimate adapts when background quiets
+                    noise_psd[k] = 0.90f * noise_psd[k] + 0.10f * psd[k];
+                } else if (!likely_speech) {
+                    // Track upward slowly during silence / steady background noise
+                    noise_psd[k] = 0.985f * noise_psd[k] + 0.015f * psd[k];
+                }
+            }
+        }
+
+        for (int k = 0; k < BINS; ++k) {
+            float p = psd[k] + 1e-12f;
+            float n = noise_psd[k] * oversub;
+            float g = (p > n) ? (1.0f - n / p) : 0.0f;
+            if (g < gain_floor) g = gain_floor;
+            // Smooth gain over time to avoid metallic / musical noise
+            float smooth_g = 0.65f * prev_gain[k] + 0.35f * g;
+            prev_gain[k] = smooth_g;
+
+            re[k] *= smooth_g;
+            im[k] *= smooth_g;
+            if (k > 0 && k < N / 2) {
+                re[N - k] = re[k];
+                im[N - k] = -im[k];
+            }
+        }
+
+        fft512(re, im, true);
+
+        for (int i = 0; i < HOP; ++i) {
+            float sample = re[i] * win[i] + out_overlap[i];
+            out_overlap[i] = re[i + HOP] * win[i + HOP];
+            if (out_avail < N + HOP) {
+                out_fifo[out_avail++] = sample;
+            }
+        }
+    }
+
+    void process(opus_int16 *pcm, int count, int level_pct) {
+        for (int i = 0; i < count; ++i) {
+            double x = static_cast<double>(pcm[i]) / 32768.0;
+            double y = hp_b0 * x + hp_b1 * hp_x1 + hp_b2 * hp_x2 - hp_a1 * hp_y1 - hp_a2 * hp_y2;
+            hp_x2 = hp_x1; hp_x1 = x;
+            hp_y2 = hp_y1; hp_y1 = y;
+
+            in_fifo[HOP + in_pos] = static_cast<float>(y);
+            in_pos++;
+            if (in_pos == HOP) {
+                process_hop(level_pct);
+                std::memmove(in_fifo, in_fifo + HOP, sizeof(float) * HOP);
+                in_pos = 0;
+            }
+        }
+
+        if (out_avail >= count) {
+            for (int i = 0; i < count; ++i) {
+                int s = static_cast<int>(std::lround(out_fifo[i] * 32768.0f));
+                pcm[i] = static_cast<opus_int16>(qBound(-32768, s, 32767));
+            }
+            out_avail -= count;
+            if (out_avail > 0) {
+                std::memmove(out_fifo, out_fifo + count, sizeof(float) * static_cast<size_t>(out_avail));
+            }
+        }
+    }
+};
+
 struct voice_client_t {
     QAudioSource *audio_source = nullptr;
     QIODevice *input_stream = nullptr;
@@ -46,6 +249,9 @@ struct voice_client_t {
     int output_volume = 100;
     bool vad_enabled = false;
     int vad_threshold_db = -40;
+    bool noise_suppression_enabled = false;
+    int noise_suppression_level = 50;
+    voice_noise_suppressor_t noise_suppressor;
 
     uint64_t current_room_id = 0;
     uint64_t user_id = 0;
@@ -60,6 +266,8 @@ struct voice_client_t {
     bool udp_ready = false;
     QByteArray input_device_id;
     QByteArray output_device_id;
+    QByteArray current_active_input_device_id;
+    QByteArray current_active_output_device_id;
     QByteArray pending_pcm;
     struct audio_peer_t {
         QByteArray pcm;
@@ -86,8 +294,12 @@ struct voice_ui_state_t {
     int output_volume = 100;
     bool vad_enabled = false;
     int vad_threshold_db = -40;
+    bool noise_suppression_enabled = false;
+    int noise_suppression_level = 50;
     QByteArray input_device_id;
     QByteArray output_device_id;
+    QByteArray current_active_input_device_id;
+    QByteArray current_active_output_device_id;
     QSet<uint64_t> active_speakers;
 };
 
@@ -222,12 +434,43 @@ inline bool voice_udp_open(uint64_t generation, QString &error) {
                 delete socket;
                 return;
             }
+            // Must be set AFTER bind() so the native OS socket descriptor exists!
+            socket->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 4 * 1024 * 1024);
+            socket->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 4 * 1024 * 1024);
 
             worker.socket = socket;
             QObject::connect(socket, &QUdpSocket::readyRead, socket,
                 [socket, generation, &worker]() {
                     while (socket->hasPendingDatagrams()) {
                         QByteArray data = socket->receiveDatagram().data();
+
+                        // Demux tagged stream packets directly so video bursts never crowd voice audio
+                        if (data.size() >= static_cast<int>(sizeof(voice_packet_header_t))) {
+                            voice_packet_header_t hdr;
+                            std::memcpy(&hdr, data.constData(), sizeof(hdr));
+                            if (hdr.magic == 0x4543484F &&
+                                (hdr.packet_type == STREAM_VIDEO_DATA ||
+                                 hdr.packet_type == STREAM_AUDIO_DATA ||
+                                 hdr.packet_type == STREAM_KEYFRAME_REQ)) {
+                                int payload_size = data.size() - static_cast<int>(sizeof(voice_packet_header_t));
+                                uint64_t active_room = 0;
+                                {
+                                    QMutexLocker lk(&voice_stream_target.mutex);
+                                    if (voice_stream_target.active) active_room = voice_stream_target.room_id;
+                                }
+                                if (active_room > 0 && hdr.room_id == active_room && hdr.payload_size == payload_size) {
+                                    if (hdr.packet_type == STREAM_VIDEO_DATA && on_stream_video_datagram) {
+                                        on_stream_video_datagram(hdr.user_id, data.mid(sizeof(voice_packet_header_t)));
+                                    } else if (hdr.packet_type == STREAM_AUDIO_DATA && on_stream_audio_datagram) {
+                                        on_stream_audio_datagram(hdr.user_id, data.mid(sizeof(voice_packet_header_t)));
+                                    } else if (hdr.packet_type == STREAM_KEYFRAME_REQ && on_stream_keyframe_requested) {
+                                        on_stream_keyframe_requested(hdr.user_id);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+
                         bool schedule_drain = false;
                         {
                             QMutexLocker locker(&worker.incoming_mutex);
@@ -513,6 +756,48 @@ inline void voice_set_vad_threshold(int threshold_db, bool persist = true) {
     }
 }
 
+inline void voice_set_noise_suppression_enabled(bool enabled, bool persist = true) {
+    voice_post([enabled]() {
+        voice_client.noise_suppression_enabled = enabled;
+        if (enabled) {
+            voice_client.noise_suppressor.reset();
+        }
+    });
+    {
+        QWriteLocker locker(&config.lock);
+        config.noise_suppression_enabled = enabled;
+    }
+    if (persist) {
+        write_config_async();
+    }
+    QCoreApplication *app = QCoreApplication::instance();
+    if (app) {
+        QMetaObject::invokeMethod(app, [enabled]() {
+            voice_ui_state.noise_suppression_enabled = enabled;
+        }, Qt::QueuedConnection);
+    }
+}
+
+inline void voice_set_noise_suppression_level(int level, bool persist = true) {
+    int bounded = qBound(1, level, 100);
+    voice_post([bounded]() {
+        voice_client.noise_suppression_level = bounded;
+    });
+    {
+        QWriteLocker locker(&config.lock);
+        config.noise_suppression_level = bounded;
+    }
+    if (persist) {
+        write_config_async();
+    }
+    QCoreApplication *app = QCoreApplication::instance();
+    if (app) {
+        QMetaObject::invokeMethod(app, [bounded]() {
+            voice_ui_state.noise_suppression_level = bounded;
+        }, Qt::QueuedConnection);
+    }
+}
+
 inline QAudioFormat voice_audio_format() {
     QAudioFormat format;
     format.setSampleRate(VOICE_AUDIO_SAMPLE_RATE);
@@ -520,6 +805,15 @@ inline QAudioFormat voice_audio_format() {
     format.setSampleFormat(QAudioFormat::Int16);
     return format;
 }
+
+inline void voice_start_audio_input();
+inline void voice_start_audio_output();
+inline void voice_handle_input_device_error();
+inline void voice_handle_output_device_error();
+inline void voice_check_input_device();
+inline void voice_check_output_device();
+inline void voice_on_audio_inputs_changed();
+inline void voice_on_audio_outputs_changed();
 
 inline QAudioDevice voice_input_device() {
     if (voice_client.input_device_id.isEmpty()) {
@@ -549,6 +843,110 @@ inline QAudioDevice voice_output_device() {
     return QMediaDevices::defaultAudioOutput();
 }
 
+inline void voice_handle_output_device_error() {
+    static bool in_error_handling = false;
+    if (in_error_handling) return;
+    in_error_handling = true;
+
+    if (voice_client.audio_sink) {
+        voice_client.audio_sink->stop();
+        delete voice_client.audio_sink;
+        voice_client.audio_sink = nullptr;
+    }
+    voice_client.output_stream = nullptr;
+    voice_client.current_active_output_device_id.clear();
+
+    if (voice_client.current_room_id > 0 || voice_mic_test_active) {
+        QAudioDevice fallback = voice_output_device();
+        if (!fallback.isNull()) {
+            voice_start_audio_output();
+        }
+    }
+
+    in_error_handling = false;
+}
+
+inline void voice_check_output_device() {
+    if (voice_client.current_room_id == 0 && !voice_mic_test_active) {
+        return;
+    }
+
+    QAudioDevice target_device = voice_output_device();
+    if (target_device.isNull()) {
+        if (voice_client.audio_sink) {
+            voice_handle_output_device_error();
+        }
+        return;
+    }
+
+    if (voice_client.audio_sink == nullptr ||
+        voice_client.output_stream == nullptr ||
+        voice_client.audio_sink->error() != QAudio::NoError ||
+        voice_client.audio_sink->state() == QAudio::StoppedState ||
+        voice_client.current_active_output_device_id != target_device.id()) {
+        voice_start_audio_output();
+    }
+}
+
+inline void voice_handle_input_device_error() {
+    static bool in_error_handling = false;
+    if (in_error_handling) return;
+    in_error_handling = true;
+
+    if (voice_client.audio_source) {
+        voice_client.audio_source->stop();
+        delete voice_client.audio_source;
+        voice_client.audio_source = nullptr;
+    }
+    voice_client.input_stream = nullptr;
+    voice_client.current_active_input_device_id.clear();
+    voice_client.pending_pcm.clear();
+    voice_update_local_speaker(false, QDateTime::currentMSecsSinceEpoch());
+
+    if (voice_client.current_room_id > 0 || voice_mic_test_active) {
+        QAudioDevice fallback = voice_input_device();
+        if (!fallback.isNull()) {
+            voice_start_audio_input();
+        }
+    }
+
+    in_error_handling = false;
+}
+
+inline void voice_check_input_device() {
+    if (voice_client.current_room_id == 0 && !voice_mic_test_active) {
+        return;
+    }
+
+    QAudioDevice target_device = voice_input_device();
+    if (target_device.isNull()) {
+        if (voice_client.audio_source) {
+            voice_handle_input_device_error();
+        }
+        return;
+    }
+
+    if (voice_client.audio_source == nullptr ||
+        voice_client.input_stream == nullptr ||
+        voice_client.audio_source->error() != QAudio::NoError ||
+        voice_client.audio_source->state() == QAudio::StoppedState ||
+        voice_client.current_active_input_device_id != target_device.id()) {
+        voice_start_audio_input();
+    }
+}
+
+inline void voice_on_audio_outputs_changed() {
+    voice_post([]() {
+        voice_check_output_device();
+    });
+}
+
+inline void voice_on_audio_inputs_changed() {
+    voice_post([]() {
+        voice_check_input_device();
+    });
+}
+
 inline void voice_start_audio_input() {
     if (voice_client.audio_source) {
         voice_client.audio_source->stop();
@@ -560,30 +958,42 @@ inline void voice_start_audio_input() {
     QAudioDevice device = voice_input_device();
     QAudioFormat format = voice_audio_format();
     if (device.isNull() || !device.isFormatSupported(format)) {
-        // qDebug() << "Selected microphone does not support 48kHz mono format.";
+        voice_client.current_active_input_device_id.clear();
         return;
     }
 
     voice_codec_initialize(voice_client.bitrate_kbps);
 
+    voice_client.current_active_input_device_id = device.id();
     voice_client.audio_source = new QAudioSource(device, format);
     voice_client.audio_source->setBufferSize(VOICE_AUDIO_BUFFER_SIZE);
     voice_client.input_stream = voice_client.audio_source->start();
     if (!voice_client.input_stream) {
         qWarning() << "Could not start microphone:" << voice_client.audio_source->error();
+        delete voice_client.audio_source;
+        voice_client.audio_source = nullptr;
+        voice_client.current_active_input_device_id.clear();
         return;
     }
 
-    // qDebug() << "Voice microphone started:" << device.description()
-    //          << "format:" << format.sampleRate() << "Hz, 16-bit mono";
     QObject::connect(voice_client.audio_source, &QAudioSource::stateChanged, [](QAudio::State state) {
-        if (voice_client.audio_source && voice_client.audio_source->error() != QAudio::NoError) {
-            qWarning() << "Microphone error, state:" << state << "error:" << voice_client.audio_source->error();
+        if (voice_client.audio_source && (state == QAudio::StoppedState || voice_client.audio_source->error() != QAudio::NoError)) {
+            if (voice_client.audio_source->error() != QAudio::NoError) {
+                qWarning() << "Microphone error, state:" << state << "error:" << voice_client.audio_source->error();
+                voice_handle_input_device_error();
+            }
         }
     });
     QObject::connect(voice_client.input_stream, &QIODevice::readyRead, []() {
-        if (!voice_client.input_stream) return;
+        if (!voice_client.input_stream || !voice_client.audio_source) return;
+        if (voice_client.audio_source->error() != QAudio::NoError ||
+            voice_client.audio_source->state() == QAudio::StoppedState) {
+            voice_handle_input_device_error();
+            return;
+        }
+
         QByteArray captured_audio = voice_client.input_stream->readAll();
+        if (captured_audio.isEmpty()) return;
         voice_client.pending_pcm.append(captured_audio);
         if (voice_client.is_mute) {
             voice_client.pending_pcm.clear();
@@ -597,7 +1007,6 @@ inline void voice_start_audio_input() {
             if (!voice_client.encoder) continue;
 
             opus_int16 pcm[VOICE_AUDIO_FRAME_SAMPLES];
-            double sum_sq = 0.0;
             double gain = voice_client.input_volume / 100.0;
             for (int i = 0; i < VOICE_AUDIO_FRAME_SAMPLES; ++i) {
                 qint16 val = qFromLittleEndian<qint16>(
@@ -606,7 +1015,17 @@ inline void voice_start_audio_input() {
                     val = static_cast<qint16>(qBound(-32768, static_cast<int>(val * gain), 32767));
                 }
                 pcm[i] = val;
-                sum_sq += (double)val * val;
+            }
+
+            if (voice_client.noise_suppression_enabled) {
+                voice_client.noise_suppressor.process(
+                    pcm, VOICE_AUDIO_FRAME_SAMPLES, voice_client.noise_suppression_level);
+            }
+
+            double sum_sq = 0.0;
+            for (int i = 0; i < VOICE_AUDIO_FRAME_SAMPLES; ++i) {
+                double v = static_cast<double>(pcm[i]);
+                sum_sq += v * v;
             }
 
             double rms = std::sqrt(sum_sq / (double)VOICE_AUDIO_FRAME_SAMPLES);
@@ -626,12 +1045,18 @@ inline void voice_start_audio_input() {
                     }
                 }
 
-                if (voice_client.output_stream && !voice_client.is_deaf) {
+                if (voice_client.output_stream && voice_client.audio_sink &&
+                    voice_client.audio_sink->error() == QAudio::NoError &&
+                    voice_client.audio_sink->state() != QAudio::StoppedState &&
+                    !voice_client.is_deaf) {
                     QByteArray loopback_pcm(VOICE_AUDIO_FRAME_SIZE, Qt::Uninitialized);
                     for (int k = 0; k < VOICE_AUDIO_FRAME_SAMPLES; ++k) {
                         qToLittleEndian<qint16>(pcm[k], reinterpret_cast<uchar *>(loopback_pcm.data() + k * 2));
                     }
-                    voice_client.output_stream->write(loopback_pcm);
+                    qint64 written = voice_client.output_stream->write(loopback_pcm);
+                    if (written < 0) {
+                        voice_handle_output_device_error();
+                    }
                 }
                 continue;
             }
@@ -675,10 +1100,11 @@ inline void voice_start_audio_output() {
     QAudioDevice device = voice_output_device();
     QAudioFormat format = voice_audio_format();
     if (device.isNull() || !device.isFormatSupported(format)) {
-        // qDebug() << "Selected playback device does not support 48kHz mono format.";
+        voice_client.current_active_output_device_id.clear();
         return;
     }
 
+    voice_client.current_active_output_device_id = device.id();
     voice_client.audio_sink = new QAudioSink(device, format);
     voice_client.audio_sink->setBufferSize(VOICE_AUDIO_BUFFER_SIZE);
     voice_client.audio_sink->setVolume(qBound(0.0, voice_client.output_volume / 100.0, 1.5));
@@ -686,13 +1112,18 @@ inline void voice_start_audio_output() {
     if (!voice_client.output_stream) {
         qWarning() << "Could not start playback device:" << device.description()
                    << "error:" << voice_client.audio_sink->error();
+        delete voice_client.audio_sink;
+        voice_client.audio_sink = nullptr;
+        voice_client.current_active_output_device_id.clear();
         return;
     }
 
-    // qDebug() << "Voice playback started:" << device.description();
     QObject::connect(voice_client.audio_sink, &QAudioSink::stateChanged, [](QAudio::State state) {
-        if (voice_client.audio_sink && voice_client.audio_sink->error() != QAudio::NoError) {
-            qWarning() << "Playback error, state:" << state << "error:" << voice_client.audio_sink->error();
+        if (voice_client.audio_sink && (state == QAudio::StoppedState || voice_client.audio_sink->error() != QAudio::NoError)) {
+            if (voice_client.audio_sink->error() != QAudio::NoError) {
+                qWarning() << "Playback error, state:" << state << "error:" << voice_client.audio_sink->error();
+                voice_handle_output_device_error();
+            }
         }
     });
 }
@@ -700,7 +1131,18 @@ inline void voice_start_audio_output() {
 inline void voice_play_audio_frame() {
     qint64 now = QDateTime::currentMSecsSinceEpoch();
     voice_update_local_speaker(false, now);
-    if (!voice_client.output_stream || voice_client.is_deaf || voice_mic_test_active) return;
+
+    static int check_device_counter = 0;
+    if (++check_device_counter >= 50) {
+        check_device_counter = 0;
+        voice_check_output_device();
+    }
+
+    if (voice_client.audio_sink && (voice_client.audio_sink->error() != QAudio::NoError || voice_client.audio_sink->state() == QAudio::StoppedState)) {
+        voice_handle_output_device_error();
+    }
+
+    if (voice_mic_test_active) return;
 
     qint32 mixed_samples[VOICE_AUDIO_FRAME_SIZE / 2] = {};
     bool has_audio = false;
@@ -717,6 +1159,13 @@ inline void voice_play_audio_frame() {
 
         auto &peer = it.value();
         if (!peer.decoder) {
+            ++it;
+            continue;
+        }
+
+        if (voice_client.is_deaf) {
+            peer.pcm.clear();
+            peer.encoded_packets.clear();
             ++it;
             continue;
         }
@@ -781,7 +1230,11 @@ inline void voice_play_audio_frame() {
     }
     if (speaker_set_changed) voice_emit_active_speakers(voice_client.active_speakers);
 
-    if (!has_audio) return;
+    if (!has_audio || voice_client.is_deaf || !voice_client.output_stream ||
+        !voice_client.audio_sink || voice_client.audio_sink->error() != QAudio::NoError ||
+        voice_client.audio_sink->state() == QAudio::StoppedState) {
+        return;
+    }
 
     QByteArray mixed_pcm(VOICE_AUDIO_FRAME_SIZE, Qt::Uninitialized);
     for (int i = 0; i < VOICE_AUDIO_FRAME_SIZE / 2; ++i) {
@@ -792,7 +1245,10 @@ inline void voice_play_audio_frame() {
     }
 
     qint64 written = voice_client.output_stream->write(mixed_pcm);
-    if (written != mixed_pcm.size()) {
+    if (written < 0) {
+        qWarning() << "Playback write failed, triggering device error recovery";
+        voice_handle_output_device_error();
+    } else if (written != mixed_pcm.size()) {
         qWarning() << "Playback accepted" << written << "of" << mixed_pcm.size() << "mixed audio bytes";
     }
 }
@@ -801,13 +1257,13 @@ inline void voice_set_input_device_impl(const QByteArray &device_id) {
     if (voice_client.input_device_id == device_id) return;
     voice_client.input_device_id = device_id;
     voice_client.pending_pcm.clear();
-    if (voice_client.current_room_id > 0) voice_start_audio_input();
+    if (voice_client.current_room_id > 0 || voice_mic_test_active) voice_start_audio_input();
 }
 
 inline void voice_set_output_device_impl(const QByteArray &device_id) {
     if (voice_client.output_device_id == device_id) return;
     voice_client.output_device_id = device_id;
-    if (voice_client.current_room_id > 0) voice_start_audio_output();
+    if (voice_client.current_room_id > 0 || voice_mic_test_active) voice_start_audio_output();
 }
 
 inline void voice_clear_incoming_audio() {
@@ -907,12 +1363,96 @@ inline void voice_send_packet(uint8_t packet_type, const QByteArray &payload) {
 
     voice_udp_send_packet(packet, voice_client.server_address,
                           voice_client.server_port);
-    if (packet_type == VOICE_DATA) {
-        // static uint64_t sent_audio_packets = 0;
-        // if (++sent_audio_packets == 1 || sent_audio_packets % 100 == 0) {
-        //     qDebug() << "Sent voice audio packets:" << sent_audio_packets;
-        // }
+}
+
+inline bool voice_send_stream_packet(uint8_t packet_type, const QByteArray &payload) {
+    if (payload.isEmpty() || payload.size() > STREAM_MAX_UDP_PAYLOAD) return false;
+
+    voice_packet_header_t hdr;
+    QHostAddress addr;
+    quint16 port = 0;
+    {
+        QMutexLocker lk(&voice_stream_target.mutex);
+        if (!voice_stream_target.active || voice_stream_target.room_id == 0 || voice_stream_target.port == 0) {
+            return false;
+        }
+        hdr.magic = 0x4543484F;
+        hdr.packet_type = packet_type;
+        hdr.user_id = voice_stream_target.user_id;
+        hdr.room_id = voice_stream_target.room_id;
+        hdr.seq = ++voice_stream_target.tx_seq;
+        hdr.is_mute = voice_ui_state.is_mute ? 1 : 0;
+        hdr.is_deaf = voice_ui_state.is_deaf ? 1 : 0;
+        hdr.payload_size = static_cast<uint16_t>(payload.size());
+        addr = voice_stream_target.address;
+        port = voice_stream_target.port;
     }
+
+    QByteArray packet;
+    packet.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + payload.size());
+    packet.append(reinterpret_cast<const char*>(&hdr), sizeof(voice_packet_header_t));
+    packet.append(payload);
+
+    voice_udp_send_packet(packet, addr, port);
+    return true;
+}
+
+inline bool voice_send_stream_batch(uint8_t packet_type, const QVector<QByteArray> &payloads) {
+    if (payloads.isEmpty()) return false;
+
+    uint64_t uid = 0;
+    uint64_t rid = 0;
+    QHostAddress addr;
+    quint16 port = 0;
+    uint32_t base_seq = 0;
+    {
+        QMutexLocker lk(&voice_stream_target.mutex);
+        if (!voice_stream_target.active || voice_stream_target.room_id == 0 || voice_stream_target.port == 0) {
+            return false;
+        }
+        uid = voice_stream_target.user_id;
+        rid = voice_stream_target.room_id;
+        addr = voice_stream_target.address;
+        port = voice_stream_target.port;
+        base_seq = voice_stream_target.tx_seq;
+        voice_stream_target.tx_seq += static_cast<uint32_t>(payloads.size());
+    }
+
+    uint8_t mute_flag = voice_ui_state.is_mute ? 1 : 0;
+    uint8_t deaf_flag = voice_ui_state.is_deaf ? 1 : 0;
+
+    QVector<QByteArray> packets;
+    packets.reserve(payloads.size());
+    for (int i = 0; i < payloads.size(); ++i) {
+        const QByteArray &pl = payloads[i];
+        if (pl.isEmpty() || pl.size() > STREAM_MAX_UDP_PAYLOAD) continue;
+        voice_packet_header_t hdr;
+        hdr.magic = 0x4543484F;
+        hdr.packet_type = packet_type;
+        hdr.user_id = uid;
+        hdr.room_id = rid;
+        hdr.seq = base_seq + static_cast<uint32_t>(i + 1);
+        hdr.is_mute = mute_flag;
+        hdr.is_deaf = deaf_flag;
+        hdr.payload_size = static_cast<uint16_t>(pl.size());
+
+        QByteArray pkt;
+        pkt.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + pl.size());
+        pkt.append(reinterpret_cast<const char*>(&hdr), sizeof(voice_packet_header_t));
+        pkt.append(pl);
+        packets.append(std::move(pkt));
+    }
+
+    if (packets.isEmpty()) return false;
+
+    voice_udp_worker_t &worker = voice_udp_worker();
+    return QMetaObject::invokeMethod(
+        worker.context, [&worker, packets = std::move(packets), addr, port]() {
+            if (!worker.socket) return;
+            for (int i = 0; i < packets.size(); ++i) {
+                worker.socket->writeDatagram(packets[i], addr, port);
+            }
+        }, Qt::QueuedConnection);
 }
 
 inline void voice_stop_channel_impl(bool notify_server) {
@@ -930,6 +1470,9 @@ inline void voice_stop_channel_impl(bool notify_server) {
         delete voice_client.ping_timer;
         voice_client.ping_timer = nullptr;
     }
+
+    voice_client.current_active_input_device_id.clear();
+    voice_client.current_active_output_device_id.clear();
 
     if (voice_client.audio_source) {
         voice_client.audio_source->stop();
@@ -949,6 +1492,13 @@ inline void voice_stop_channel_impl(bool notify_server) {
         voice_client.playback_timer->stop();
         delete voice_client.playback_timer;
         voice_client.playback_timer = nullptr;
+    }
+
+    {
+        QMutexLocker lk(&voice_stream_target.mutex);
+        voice_stream_target.active = false;
+        voice_stream_target.room_id = 0;
+        voice_stream_target.port = 0;
     }
 
     voice_udp_close();
@@ -989,6 +1539,16 @@ inline void voice_finish_start_channel(
             room_id, start_generation,
             "Could not open voice UDP socket: " + udp_error);
         return;
+    }
+
+    {
+        QMutexLocker lk(&voice_stream_target.mutex);
+        voice_stream_target.active = true;
+        voice_stream_target.user_id = voice_client.user_id;
+        voice_stream_target.room_id = room_id;
+        voice_stream_target.address = server_address;
+        voice_stream_target.port = port;
+        voice_stream_target.tx_seq = 0;
     }
 
     voice_start_audio_input();
@@ -1189,6 +1749,7 @@ inline void voice_set_input_device(const QByteArray &device_id) {
 
 inline void voice_set_output_device(const QByteArray &device_id) {
     voice_ui_state.output_device_id = device_id;
+    sound_set_preferred_device_id(device_id);
     voice_post([device_id]() { voice_set_output_device_impl(device_id); });
 }
 
@@ -1223,6 +1784,8 @@ inline void voice_stop_mic_test() {
     voice_post([]() {
         voice_mic_test_active = false;
         if (voice_client.current_room_id == 0) {
+            voice_client.current_active_input_device_id.clear();
+            voice_client.current_active_output_device_id.clear();
             if (voice_client.audio_source) {
                 voice_client.audio_source->stop();
                 delete voice_client.audio_source;

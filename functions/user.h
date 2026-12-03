@@ -13,6 +13,7 @@
 #include <QThreadPool>
 #include <QMetaObject>
 #include <QTimer>
+#include <cstdio>
 
 inline std::function<void()> on_server_list_changed = nullptr;
 inline std::function<void(const QString &address)> on_connection_start = nullptr;
@@ -59,6 +60,7 @@ inline void connect_server(){
         asn1_write_string(element, "client-check-id.password", client.server.password);
     }
     asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
 }
 
 inline void start_connection(server_t target_server){
@@ -68,6 +70,15 @@ inline void start_connection(server_t target_server){
     if (voice_ui_state.current_room_id > 0) {
         desired_voice_room_id = voice_ui_state.current_room_id;
         stop_voice_channel(false);
+    }
+    if (target_server.uuid.isEmpty() && !target_server.address.isEmpty()) {
+        QReadLocker lock(&config.lock);
+        for (const server_t &saved : config.server_list) {
+            if (saved.address == target_server.address && !saved.uuid.isEmpty()) {
+                target_server.uuid = saved.uuid;
+                break;
+            }
+        }
     }
     last_connected_server = target_server;
     is_manual_disconnect = false;
@@ -79,6 +90,8 @@ inline void start_connection(server_t target_server){
     client.server = target_server;
     client.user_id = 0;
     client.is_admin = false;
+    client.can_kick = false;
+    client.can_ban = false;
     if (on_admin_status_changed) {
         on_admin_status_changed(false);
     }
@@ -218,12 +231,21 @@ inline void do_challenge_proof(asn1_node element){
     uint64_t connection_generation = client.network_generation.load();
     QThreadPool::globalInstance()->start(QRunnable::create(
         [uuid, challenge, difficulty, connection_generation]() {
+            const QByteArray prefix = uuid.toUtf8() + challenge;
+            QCryptographicHash hasher(QCryptographicHash::Sha256);
+            char num_buf[32];
             uint64_t solution = 0;
             while (true) {
-                if (connection_generation != client.network_generation.load()) return;
-                QByteArray data = uuid.toUtf8() + challenge + QByteArray::number(solution);
-                QByteArray hash = QCryptographicHash::hash(data, QCryptographicHash::Sha256);
-                if (check_difficulty(hash, difficulty)) break;
+                if ((solution & 0x3FFF) == 0 &&
+                    connection_generation != client.network_generation.load()) {
+                    return;
+                }
+                int nlen = std::snprintf(num_buf, sizeof(num_buf), "%llu",
+                                         static_cast<unsigned long long>(solution));
+                hasher.reset();
+                hasher.addData(prefix);
+                hasher.addData(QByteArrayView(num_buf, nlen));
+                if (check_difficulty(hasher.result(), difficulty)) break;
                 ++solution;
             }
 
@@ -235,6 +257,9 @@ inline void do_challenge_proof(asn1_node element){
                         !asn1_client_is_connected()) return;
 
                     client.server.uuid = uuid;
+                    if (last_connected_server.address == client.server.address) {
+                        last_connected_server.uuid = uuid;
+                    }
                     // qDebug() << "Challenge solved with solution:" << solution;
                     asn1_node response = NULL;
                     if (asn1_create_element(
@@ -253,7 +278,7 @@ inline void do_challenge_proof(asn1_node element){
         }));
 }
 
-inline void receive_user_check_id(uint16_t status, uint64_t my_id = 0, const QString &my_avt = "", const QString &server_name = "", bool is_admin = false, bool can_kick = false){
+inline void receive_user_check_id(uint16_t status, uint64_t my_id = 0, const QString &my_avt = "", const QString &server_name = "", bool is_admin = false, bool can_kick = false, bool can_ban = false, const QString &err_msg = ""){
     // qDebug() << "Received user_check_id response status:" << status << "User ID:" << my_id << "Avatar:" << my_avt << "Server Name:" << server_name << "Is Admin:" << is_admin << "Can Kick:" << can_kick;
     if (status == SUCCESS){
         if (reconnect_timer) {
@@ -265,6 +290,8 @@ inline void receive_user_check_id(uint16_t status, uint64_t my_id = 0, const QSt
         client.user_avatar = my_avt;
         client.is_admin = is_admin;
         client.can_kick = can_kick;
+        client.can_ban = can_ban;
+        last_connected_server = client.server;
         if (on_admin_status_changed) {
             on_admin_status_changed(is_admin);
         }
@@ -296,7 +323,11 @@ inline void receive_user_check_id(uint16_t status, uint64_t my_id = 0, const QSt
             on_connection_finish();
         }
     }else{
-        handle_connection_fail("Server rejected connection");
+        if (reconnect_timer) {
+            reconnect_timer->stop();
+        }
+        is_manual_disconnect = true;
+        handle_connection_fail(err_msg.isEmpty() ? "Server rejected connection" : err_msg);
     }
 }
 
@@ -310,6 +341,7 @@ inline void user_claim_admin_privilege(const QString &key){
     asn1_write_value(element, "", "claim-admin-privilege", 1);
     asn1_write_string(element, "claim-admin-privilege.key", key);
     asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
 }
 
 inline void receive_user_claim_admin_privilege(uint16_t status){
@@ -317,6 +349,7 @@ inline void receive_user_claim_admin_privilege(uint16_t status){
     if (status == SUCCESS) {
         client.is_admin = true;
         client.can_kick = true;
+        client.can_ban = true;
         if (on_admin_status_changed) {
             on_admin_status_changed(true);
         }
@@ -330,6 +363,7 @@ inline void user_request_my_info() {
     asn1_write_value(element, "", "get-my-info", 1);
     asn1_write_value(element, "get-my-info.dummy", NULL, 0);
     asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
 }
 
 inline void receive_my_info(asn1_node element) {
@@ -441,6 +475,9 @@ inline void receive_member_list(asn1_node element) {
     }
 
     std::sort(members.begin(), members.end(), [](const member_item_t &a, const member_item_t &b) {
+        if (a.is_online != b.is_online) {
+            return a.is_online > b.is_online; // Online first
+        }
         return natural_sort_less_than(a.name, b.name);
     });
 
@@ -465,6 +502,75 @@ inline void receive_member_detail(asn1_node element) {
     }
     if (on_member_detail_received) {
         on_member_detail_received(info);
+    }
+}
+
+inline std::function<void(const QList<ban_item_t> &bans)> on_ban_list_received = nullptr;
+
+inline void user_ban_member(uint64_t user_id, const QString &reason = "") {
+    if (!asn1_client_is_connected() || user_id == 0) return;
+    asn1_node element = nullptr;
+    if (asn1_create_element(client.definitions, "ChatProtocol.ProtocolMessage", &element) != ASN1_SUCCESS) return;
+    asn1_write_value(element, "", "ban-user", 1);
+    asn1_write_unsigned64(element, "ban-user.user-id", user_id);
+    if (reason.trimmed().isEmpty()) {
+        asn1_write_value(element, "ban-user.reason", NULL, 0);
+    } else {
+        asn1_write_string(element, "ban-user.reason", reason.trimmed());
+    }
+    asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
+}
+
+inline void user_unban_member(uint64_t user_id) {
+    if (!asn1_client_is_connected() || user_id == 0) return;
+    asn1_node element = nullptr;
+    if (asn1_create_element(client.definitions, "ChatProtocol.ProtocolMessage", &element) != ASN1_SUCCESS) return;
+    asn1_write_value(element, "", "unban-user", 1);
+    asn1_write_unsigned64(element, "unban-user.user-id", user_id);
+    asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
+}
+
+inline void user_delete_member(uint64_t user_id) {
+    if (!asn1_client_is_connected() || user_id == 0) return;
+    asn1_node element = nullptr;
+    if (asn1_create_element(client.definitions, "ChatProtocol.ProtocolMessage", &element) != ASN1_SUCCESS) return;
+    asn1_write_value(element, "", "delete-user", 1);
+    asn1_write_unsigned64(element, "delete-user.user-id", user_id);
+    asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
+}
+
+inline void user_request_ban_list() {
+    if (!asn1_client_is_connected()) return;
+    asn1_node element = nullptr;
+    if (asn1_create_element(client.definitions, "ChatProtocol.ProtocolMessage", &element) != ASN1_SUCCESS) return;
+    asn1_write_value(element, "", "get-ban-list-req", 1);
+    asn1_write_value(element, "get-ban-list-req.dummy", NULL, 0);
+    asn1_client_send_packet(element);
+    asn1_delete_structure(&element);
+}
+
+inline void receive_ban_list(asn1_node element) {
+    QList<ban_item_t> bans;
+    int idx = 1;
+    while (true) {
+        QString prefix = QString("ban-list.?%1").arg(idx);
+        int len = 0;
+        int ret = asn1_read_value(element, prefix.toUtf8().constData(), nullptr, &len);
+        if (ret == ASN1_ELEMENT_NOT_FOUND) break;
+
+        ban_item_t b;
+        b.user_id = asn1_read_int(element, (prefix + ".user-id").toUtf8().constData());
+        b.name = asn1_read_string(element, (prefix + ".name").toUtf8().constData());
+        b.reason = asn1_read_string(element, (prefix + ".reason").toUtf8().constData());
+        b.banned_at = asn1_read_int(element, (prefix + ".banned-at").toUtf8().constData());
+        bans.append(b);
+        idx++;
+    }
+    if (on_ban_list_received) {
+        on_ban_list_received(bans);
     }
 }
 
