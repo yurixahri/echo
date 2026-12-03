@@ -78,7 +78,7 @@ inline QPopup* open_server_password_popup(QWidget *parent, const QString &err_ms
         write_config_async();
         popup->deleteLater();
 
-        start_connection(client.server);
+        start_connection(client.server, true);
     };
 
     QObject::connect(connect_btn, &QPushButton::clicked, popup, submit_action);

@@ -340,6 +340,7 @@ struct voice_worker_t {
     QObject *context = nullptr;
 
     voice_worker_t() {
+        thread.setObjectName("VoiceWorker");
         context = new QObject();
         context->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, context, &QObject::deleteLater);
@@ -375,6 +376,7 @@ struct voice_udp_worker_t {
     bool incoming_drain_scheduled = false;
 
     voice_udp_worker_t() {
+        thread.setObjectName("VoiceUdpWorker");
         context = new QObject();
         context->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, context, &QObject::deleteLater);
@@ -423,9 +425,11 @@ inline bool voice_udp_open(uint64_t generation, QString &error) {
     bool invoked = QMetaObject::invokeMethod(
         worker.context, [&worker, generation, &error, &opened]() {
             if (worker.socket) {
-                worker.socket->close();
-                delete worker.socket;
+                QUdpSocket *old_sock = worker.socket;
                 worker.socket = nullptr;
+                old_sock->disconnect();
+                old_sock->close();
+                old_sock->deleteLater();
             }
 
             auto *socket = new QUdpSocket(worker.context);
@@ -550,9 +554,11 @@ inline void voice_udp_close() {
     bool invoked = QMetaObject::invokeMethod(
         worker.context, [&worker]() {
             if (!worker.socket) return;
-            worker.socket->close();
-            delete worker.socket;
+            QUdpSocket *old_sock = worker.socket;
             worker.socket = nullptr;
+            old_sock->disconnect();
+            old_sock->close();
+            old_sock->deleteLater();
         }, Qt::BlockingQueuedConnection);
     if (!invoked) qWarning() << "Could not close voice UDP socket.";
 }
@@ -703,21 +709,24 @@ inline void voice_set_input_volume(int volume_percent, bool persist = true) {
 }
 
 inline void voice_set_output_volume(int volume_percent, bool persist = true) {
-    voice_client.output_volume = qBound(0, volume_percent, 150);
-    if (voice_client.audio_sink) {
-        voice_client.audio_sink->setVolume(voice_client.output_volume / 100.0);
-    }
+    int bounded = qBound(0, volume_percent, 150);
+    voice_post([bounded]() {
+        voice_client.output_volume = bounded;
+        if (voice_client.audio_sink) {
+            voice_client.audio_sink->setVolume(bounded / 100.0);
+        }
+    });
     {
         QWriteLocker locker(&config.lock);
-        config.output_volume = voice_client.output_volume;
+        config.output_volume = bounded;
     }
     if (persist) {
         write_config_async();
     }
     QCoreApplication *app = QCoreApplication::instance();
     if (app) {
-        QMetaObject::invokeMethod(app, [vol = voice_client.output_volume]() {
-            voice_ui_state.output_volume = vol;
+        QMetaObject::invokeMethod(app, [bounded]() {
+            voice_ui_state.output_volume = bounded;
         }, Qt::QueuedConnection);
     }
 }
@@ -816,6 +825,7 @@ inline void voice_on_audio_inputs_changed();
 inline void voice_on_audio_outputs_changed();
 
 inline QAudioDevice voice_input_device() {
+    QMutexLocker lk(&media_devices_mutex());
     if (voice_client.input_device_id.isEmpty()) {
         return QMediaDevices::defaultAudioInput();
     }
@@ -830,6 +840,7 @@ inline QAudioDevice voice_input_device() {
 }
 
 inline QAudioDevice voice_output_device() {
+    QMutexLocker lk(&media_devices_mutex());
     if (voice_client.output_device_id.isEmpty()) {
         return QMediaDevices::defaultAudioOutput();
     }
@@ -853,7 +864,7 @@ inline void voice_handle_output_device_error() {
         voice_client.audio_sink = nullptr;
         voice_client.output_stream = nullptr;
         old_sink->disconnect();
-        old_sink->stop();
+        old_sink->reset();
         old_sink->deleteLater();
     }
     voice_client.output_stream = nullptr;
@@ -903,7 +914,7 @@ inline void voice_handle_input_device_error() {
         voice_client.input_stream = nullptr;
         if (old_io) old_io->disconnect();
         old_src->disconnect();
-        old_src->stop();
+        old_src->reset();
         old_src->deleteLater();
     }
     voice_client.input_stream = nullptr;
@@ -963,7 +974,7 @@ inline void voice_start_audio_input() {
         voice_client.input_stream = nullptr;
         if (old_io) old_io->disconnect();
         old_src->disconnect();
-        old_src->stop();
+        old_src->reset();
         old_src->deleteLater();
     }
 
@@ -1107,7 +1118,7 @@ inline void voice_start_audio_output() {
         voice_client.audio_sink = nullptr;
         voice_client.output_stream = nullptr;
         old_sink->disconnect();
-        old_sink->stop();
+        old_sink->reset();
         old_sink->deleteLater();
     }
 
@@ -1146,13 +1157,7 @@ inline void voice_play_audio_frame() {
     qint64 now = QDateTime::currentMSecsSinceEpoch();
     voice_update_local_speaker(false, now);
 
-    static int check_device_counter = 0;
-    if (++check_device_counter >= 50) {
-        check_device_counter = 0;
-        voice_check_output_device();
-    }
-
-    if (voice_client.audio_sink && (voice_client.audio_sink->error() != QAudio::NoError || voice_client.audio_sink->state() == QAudio::StoppedState)) {
+    if (voice_client.audio_sink && voice_client.audio_sink->error() != QAudio::NoError) {
         voice_handle_output_device_error();
     }
 
@@ -1480,9 +1485,10 @@ inline void voice_stop_channel_impl(bool notify_server) {
     }
 
     if (voice_client.ping_timer) {
-        voice_client.ping_timer->stop();
-        delete voice_client.ping_timer;
+        QTimer *old_ping = voice_client.ping_timer;
         voice_client.ping_timer = nullptr;
+        old_ping->stop();
+        old_ping->deleteLater();
     }
 
     voice_client.current_active_input_device_id.clear();
@@ -1495,7 +1501,7 @@ inline void voice_stop_channel_impl(bool notify_server) {
         voice_client.input_stream = nullptr;
         if (old_io) old_io->disconnect();
         old_src->disconnect();
-        old_src->stop();
+        old_src->reset();
         old_src->deleteLater();
     }
 
@@ -1504,7 +1510,7 @@ inline void voice_stop_channel_impl(bool notify_server) {
         voice_client.audio_sink = nullptr;
         voice_client.output_stream = nullptr;
         old_sink->disconnect();
-        old_sink->stop();
+        old_sink->reset();
         old_sink->deleteLater();
     }
 
@@ -1814,7 +1820,7 @@ inline void voice_stop_mic_test() {
                 voice_client.input_stream = nullptr;
                 if (old_io) old_io->disconnect();
                 old_src->disconnect();
-                old_src->stop();
+                old_src->reset();
                 old_src->deleteLater();
             }
             if (voice_client.audio_sink) {
@@ -1822,7 +1828,7 @@ inline void voice_stop_mic_test() {
                 voice_client.audio_sink = nullptr;
                 voice_client.output_stream = nullptr;
                 old_sink->disconnect();
-                old_sink->stop();
+                old_sink->reset();
                 old_sink->deleteLater();
             }
         }

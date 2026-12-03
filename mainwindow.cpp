@@ -73,6 +73,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(media_devices, &QMediaDevices::audioOutputsChanged, this, []() {
         voice_on_audio_outputs_changed();
         sound_check_output_device();
+        stream_manager().audio_player.on_audio_outputs_changed();
     });
     connect(media_devices, &QMediaDevices::audioInputsChanged, this, []() {
         voice_on_audio_inputs_changed();

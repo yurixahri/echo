@@ -823,6 +823,7 @@ struct stream_encoder_engine_t {
     std::atomic<uint64_t> local_user_id{0};
 
     stream_encoder_engine_t() {
+        thread.setObjectName("StreamEncoder");
         context = new QObject();
         context->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, context, &QObject::deleteLater);
@@ -1515,6 +1516,7 @@ struct stream_decoder_engine_t {
     int diag_last_send_ret = 0;
 
     stream_decoder_engine_t() {
+        thread.setObjectName("StreamDecoder");
         context = new QObject();
         context->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, context, &QObject::deleteLater);
@@ -1890,6 +1892,14 @@ inline uint64_t stream_watching_id() {
 inline void stream_stop_local(bool notify_server) {
     auto &mgr = stream_manager();
     bool was_streaming = mgr.is_streaming;
+    if (!was_streaming && !mgr.fallback_capture_timer && !mgr.camera &&
+        !mgr.video_devices_watcher && !mgr.encoder.active.load()
+#ifdef Q_OS_LINUX
+        && !mgr.wayland_capturer
+#endif
+    ) {
+        return;
+    }
     mgr.is_streaming = false;
 
     if (mgr.fallback_capture_timer) {

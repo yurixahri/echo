@@ -2,8 +2,8 @@ QT += core gui widgets svg network multimedia
 unix: QT += dbus
 
 CONFIG += c++20
-TARGET = Echo
-VERSION = 1.0.2
+TARGET = echo
+VERSION = 1.0.3
 
 QMAKE_TARGET_PRODUCT = "Echo"
 QMAKE_TARGET_DESCRIPTION = "Echo Voice & Chat Client"

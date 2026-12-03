@@ -326,13 +326,13 @@ inline void asn1_client_stop_network(bool wait_for_stop = false) {
 
     if (!worker || !thread) return;
 
-    QObject::connect(thread, &QThread::finished, worker, &QObject::deleteLater);
+    QObject::connect(worker, &QObject::destroyed, thread, &QThread::quit);
     if (!wait_for_stop) {
         QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     }
-    bool queued = QMetaObject::invokeMethod(worker, [worker, thread]() {
+    bool queued = QMetaObject::invokeMethod(worker, [worker]() {
         worker->abort_connection();
-        thread->quit();
+        worker->deleteLater();
     }, Qt::QueuedConnection);
     if (!queued) {
         qWarning() << "Could not queue TCP worker shutdown.";

@@ -13,6 +13,7 @@
 #include <QThreadPool>
 #include <QMetaObject>
 #include <QTimer>
+#include <QDateTime>
 #include <cstdio>
 
 inline std::function<void()> on_server_list_changed = nullptr;
@@ -37,6 +38,8 @@ inline uint64_t desired_voice_room_id = 0;
 inline server_t last_connected_server;
 inline bool is_manual_disconnect = false;
 inline QTimer *reconnect_timer = nullptr;
+inline qint64 connect_rate_limit_until_ms = 0;
+constexpr qint64 CONNECT_RATE_LIMIT_MS = 5000;
 
 inline void handle_connection_fail(const QString &err) {
     if (client.state == FAILED || client.state == SUCCESS) return;
@@ -63,12 +66,25 @@ inline void connect_server(){
     asn1_delete_structure(&element);
 }
 
-inline void start_connection(server_t target_server){
+inline void start_connection(server_t target_server, bool bypass_rate_limit = false){
+    if (!bypass_rate_limit) {
+        qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
+        if (now_ms < connect_rate_limit_until_ms) {
+            int sec = (int)((connect_rate_limit_until_ms - now_ms + 999) / 1000);
+            if (on_operation_error) {
+                on_operation_error(QString("Please wait %1s before connecting again.").arg(sec));
+            }
+            return;
+        }
+        connect_rate_limit_until_ms = now_ms + CONNECT_RATE_LIMIT_MS;
+    }
+
     if (reconnect_timer) {
         reconnect_timer->stop();
     }
     if (voice_ui_state.current_room_id > 0) {
         desired_voice_room_id = voice_ui_state.current_room_id;
+        voice_ui_state.current_room_id = 0;
         stop_voice_channel(false);
     }
     if (target_server.uuid.isEmpty() && !target_server.address.isEmpty()) {
@@ -105,6 +121,7 @@ inline void start_connection(server_t target_server){
 
     QString host = args.value(0);
     client.network_thread = new QThread();
+    client.network_thread->setObjectName("TcpNetWorker");
     client.network_worker = new ClientNetworkWorker(target_server.is_ssl);
     client.network_worker->moveToThread(client.network_thread);
 
@@ -120,7 +137,7 @@ inline void start_connection(server_t target_server){
                     if (!is_manual_disconnect && !last_connected_server.address.isEmpty() &&
                         client.state != SUCCESS && client.state != WAITTING_INIT && client.state != WAITTING_PROOF) {
                         // qDebug() << "Auto-reconnecting to server:" << last_connected_server.address;
-                        start_connection(last_connected_server);
+                        start_connection(last_connected_server, true);
                     }
                 });
             }

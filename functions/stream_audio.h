@@ -570,6 +570,7 @@ struct stream_audio_player_t {
     std::atomic<bool> muted{false};
 
     stream_audio_player_t() {
+        thread.setObjectName("StreamAudioOut");
         context = new QObject();
         context->moveToThread(&thread);
         QObject::connect(&thread, &QThread::finished, context, &QObject::deleteLater);
@@ -596,7 +597,7 @@ struct stream_audio_player_t {
             sink = nullptr;
             out_io = nullptr;
             old_sink->disconnect();
-            old_sink->stop();
+            old_sink->reset();
             old_sink->deleteLater();
         }
         if (decoder) {
@@ -607,13 +608,19 @@ struct stream_audio_player_t {
     }
 
     void ensure_sink_on_thread() {
-        QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+        QAudioDevice dev;
+        {
+            QMutexLocker lk(&media_devices_mutex());
+            dev = QMediaDevices::defaultAudioOutput();
+        }
         if (dev.isNull()) {
             if (sink) {
-                sink->stop();
-                delete sink;
+                QAudioSink *old_sink = sink;
                 sink = nullptr;
                 out_io = nullptr;
+                old_sink->disconnect();
+                old_sink->reset();
+                old_sink->deleteLater();
                 current_dev_id.clear();
             }
             return;
@@ -628,7 +635,7 @@ struct stream_audio_player_t {
             sink = nullptr;
             out_io = nullptr;
             old_sink->disconnect();
-            old_sink->stop();
+            old_sink->reset();
             old_sink->deleteLater();
         }
 
@@ -656,7 +663,9 @@ struct stream_audio_player_t {
 
     void drain_audio_on_thread() {
         if (!decoder) return;
-        ensure_sink_on_thread();
+        if (!out_io || !sink || sink->state() == QAudio::StoppedState) {
+            ensure_sink_on_thread();
+        }
         if (!out_io || !sink) return;
 
         int16_t pcm[STREAM_AUDIO_FRAME_SAMPLES * STREAM_AUDIO_CHANNELS];
@@ -728,17 +737,21 @@ struct stream_audio_player_t {
 
             ensure_sink_on_thread();
 
-            dev_watcher = new QMediaDevices(context);
-            QObject::connect(dev_watcher, &QMediaDevices::audioOutputsChanged, context, [this]() {
-                ensure_sink_on_thread();
-            });
-
             play_timer = new QTimer(context);
             play_timer->setTimerType(Qt::PreciseTimer);
             QObject::connect(play_timer, &QTimer::timeout, context, [this]() {
                 drain_audio_on_thread();
             });
             play_timer->start(10);
+        }, Qt::QueuedConnection);
+    }
+
+    void on_audio_outputs_changed() {
+        if (!thread.isRunning() || !context) return;
+        QMetaObject::invokeMethod(context, [this]() {
+            if (decoder) {
+                ensure_sink_on_thread();
+            }
         }, Qt::QueuedConnection);
     }
 
