@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${1:-$SCRIPT_DIR/build}"
 BIN="$BUILD_DIR/echo"
 VERSION="1.0.3"
-DIST_NAME="echo-${VERSION}-linux-x86_64"
+DIST_NAME="echo-linux-x86_64-${VERSION}"
 OUT_DIR="$SCRIPT_DIR/dist/$DIST_NAME"
 
 if [[ ! -f "$BIN" ]]; then
@@ -54,6 +54,7 @@ bundle_deps() {
     local target="$1"
     ldd "$target" 2>/dev/null | awk '/=> \// {print $1, $3}' | while read -r soname path; do
         if [[ -z "$path" || ! -f "$path" ]]; then continue; fi
+        soname="$(basename "$soname")"
         if is_excluded_lib "$soname"; then continue; fi
         if [[ ! -f "$OUT_DIR/lib/$soname" ]]; then
             cp -L "$path" "$OUT_DIR/lib/$soname"

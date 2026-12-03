@@ -724,6 +724,7 @@ struct stream_audio_player_t {
             watching_streamer_id = streamer_id;
             queue.clear();
         }
+        if (!context || !thread.isRunning()) return;
         QMetaObject::invokeMethod(context, [this, streamer_id]() {
             close_sink_on_thread();
             if (streamer_id == 0) return;
@@ -767,14 +768,14 @@ struct stream_audio_player_t {
     }
 
     void shutdown() {
+        if (!thread.isRunning() || !context) return;
         set_watching(0);
-        if (thread.isRunning()) {
-            QMetaObject::invokeMethod(context, [this]() {
-                close_sink_on_thread();
-            }, Qt::BlockingQueuedConnection);
-            thread.quit();
-            thread.wait();
-        }
+        QMetaObject::invokeMethod(context, [this]() {
+            close_sink_on_thread();
+        }, Qt::BlockingQueuedConnection);
+        thread.quit();
+        thread.wait();
+        context = nullptr;
     }
 };
 

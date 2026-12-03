@@ -384,7 +384,7 @@ struct voice_udp_worker_t {
     }
 
     ~voice_udp_worker_t() {
-        if (thread.isRunning()) {
+        if (thread.isRunning() && context) {
             QMetaObject::invokeMethod(context, [this]() {
                 if (socket) {
                     socket->close();
@@ -395,6 +395,7 @@ struct voice_udp_worker_t {
             thread.quit();
             thread.wait();
         }
+        context = nullptr;
     }
 };
 
@@ -569,6 +570,7 @@ inline void voice_udp_shutdown() {
     if (!worker.thread.isRunning()) return;
     worker.thread.quit();
     worker.thread.wait();
+    worker.context = nullptr;
 }
 
 inline void voice_send_packet(uint8_t packet_type, const QByteArray &payload = QByteArray());
@@ -1782,6 +1784,7 @@ inline void voice_set_output_device(const QByteArray &device_id) {
 
 inline void voice_worker_shutdown(bool wait_for_stop = false) {
     voice_worker_t &worker = voice_worker();
+    if (!worker.thread.isRunning() || !worker.context) return;
     bool queued = QMetaObject::invokeMethod(
         worker.context, []() {
             voice_stop_channel_impl(false);
@@ -1792,7 +1795,10 @@ inline void voice_worker_shutdown(bool wait_for_stop = false) {
         qWarning() << "Could not queue voice worker shutdown.";
         worker.thread.quit();
     }
-    if (wait_for_stop) worker.thread.wait();
+    if (wait_for_stop) {
+        worker.thread.wait();
+        worker.context = nullptr;
+    }
 }
 
 inline void voice_start_mic_test() {

@@ -1449,7 +1449,7 @@ struct stream_encoder_engine_t {
 
     void stop() {
         active.store(false);
-        if (thread.isRunning()) {
+        if (thread.isRunning() && context) {
             QMetaObject::invokeMethod(context, [this]() {
                 close_codec_on_thread();
             }, Qt::BlockingQueuedConnection);
@@ -1463,6 +1463,7 @@ struct stream_encoder_engine_t {
             thread.quit();
             thread.wait();
         }
+        context = nullptr;
     }
 };
 
@@ -1807,6 +1808,7 @@ struct stream_decoder_engine_t {
             QMutexLocker lk(&incoming_mutex);
             incoming_chunks.clear();
         }
+        if (!context || !thread.isRunning()) return;
         QMetaObject::invokeMethod(context, [this]() {
             close_decoder_on_thread();
             stats_window_start_ms = 0;
@@ -1832,7 +1834,7 @@ struct stream_decoder_engine_t {
                 should_schedule = true;
             }
         }
-        if (should_schedule) {
+        if (should_schedule && context && thread.isRunning()) {
             QMetaObject::invokeMethod(context, [this]() {
                 drain_incoming_on_thread();
             }, Qt::QueuedConnection);
@@ -1840,14 +1842,14 @@ struct stream_decoder_engine_t {
     }
 
     void shutdown() {
+        if (!thread.isRunning() || !context) return;
         set_watching(0);
-        if (thread.isRunning()) {
-            QMetaObject::invokeMethod(context, [this]() {
-                close_decoder_on_thread();
-            }, Qt::BlockingQueuedConnection);
-            thread.quit();
-            thread.wait();
-        }
+        QMetaObject::invokeMethod(context, [this]() {
+            close_decoder_on_thread();
+        }, Qt::BlockingQueuedConnection);
+        thread.quit();
+        thread.wait();
+        context = nullptr;
     }
 };
 

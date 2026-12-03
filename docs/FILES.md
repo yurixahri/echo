@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-Echo is a lightweight, server-authoritative voice and chat client built with C++20 and Qt 6.11 (static MinGW-w64). It avoids excessive class abstractions, favoring procedural, header-only modules where Qt subclassing is not strictly required.
+Echo is a lightweight, server-authoritative voice, live streaming, and chat client built with C++20 and Qt 6 (Windows static MSYS2 UCRT64 & Linux). It avoids excessive class abstractions, favoring procedural, header-only modules where Qt subclassing is not strictly required.
 
 For the complete TCP/UDP API, wire fields, response events, and event diagrams,
 see [API_REFERENCE.md](API_REFERENCE.md).
@@ -64,21 +64,28 @@ see [API_REFERENCE.md](API_REFERENCE.md).
 ## 5. Functional Subsystems (`functions/`)
 
 - **[functions/voice.h](../functions/voice.h)**
-  - Low-latency UDP voice pipeline running on a dedicated high-priority worker thread.
-  - Audio capture via `QAudioSource` (48kHz mono 16-bit PCM).
+  - Low-latency UDP voice pipeline running on dedicated `VoiceWorker` and `VoiceUdpWorker` threads.
+  - Audio capture via `QAudioSource` (48kHz mono 16-bit PCM) and playback via `QAudioSink` (non-blocking `reset()` teardown).
   - Audio encoding/decoding via `libopus`.
-  - Voice Activity Detection (VAD) with decibel threshold calculation.
+  - Voice Activity Detection (VAD) with decibel threshold calculation and optional real-time 512-pt STFT Wiener noise suppression.
   - Microphone testing facility with audio loopback and 12 FPS throttled meter updates.
   - Per-user volume attenuation stored and retrieved per server.
 
 - **[functions/sound.h](../functions/sound.h)**
-  - Sound effect subsystem using `QSoundEffect` with PCM WAV audio (`voice_join.wav`, `voice_leave.wav`, `poke.wav`, `message.wav`).
-  - Non-overlapping playback for room transitions.
-  - 3-instance round-robin pool for stackable incoming message chimes.
-  - Configurable master volume and toggle in Settings.
+  - Sound effect subsystem for `voice_join.wav`, `voice_leave.wav`, `poke.wav`, and `message.wav`.
+  - **Windows / macOS:** Main-thread `QSoundEffect` pool with configurable volume and output device.
+  - **Linux:** In-memory WAV PCM loader with detached `dlopen("libpulse-simple.so.0")` playback to avoid Qt6 `QSoundEffect` GLib `QSocketNotifier` issues.
+
+- **[functions/stream.h](../functions/stream.h)** / **[functions/stream_audio.h](../functions/stream_audio.h)**
+  - Live video streaming pipeline on dedicated `StreamEncoder`, `StreamDecoder`, and `StreamAudioOut` threads.
+  - FFmpeg H.264 (`h264_nvenc`, `h264_amf`, `libx264`) and MPEG-4 encoding/decoding with SPS/PPS caching and chunked UDP transport.
+  - Synchronized 48kHz stereo Opus stream audio capture (WASAPI loopback on Windows; `libpulse-simple` `@DEFAULT_MONITOR@` on Linux) and playback.
+
+- **[functions/stream_capture_win.h](../functions/stream_capture_win.h)** / **[functions/stream_capture_linux.h](../functions/stream_capture_linux.h)**
+  - Platform-specific screen & window capture: DXGI Desktop Duplication + Windows Graphics Capture (WGC) on Windows; X11 `libX11` + `QScreen::grabWindow` and Wayland `xdg-desktop-portal` ScreenCast + PipeWire/GStreamer on Linux.
 
 - **[functions/user.h](../functions/user.h)**
-  - Handles authentication, PoW challenge solving, admin privilege claiming, and member profile querying.
+  - Handles authentication, PoW challenge solving, 5s manual reconnect cooldown, admin privilege claiming, member profile querying, and admin moderation (kick, ban/unban, ban list, delete user).
 
 - **[functions/room.h](../functions/room.h)**
   - Room management client handlers: create room, join room, update room, leave room.
@@ -120,14 +127,33 @@ see [API_REFERENCE.md](API_REFERENCE.md).
 - **[ui/popup.h](../ui/popup.h)** / **[ui/popup.cpp](../ui/popup.cpp)**
   - Base modal dialog with background blur and dynamic recentering on window resize/move.
 
+- **[ui/chat_embed.h](../ui/chat_embed.h)**
+  - OpenGraph / link preview embed cards rendered inside chat messages with dynamic theme hot-reload.
+
+- **[ui/server_users_panel.h](../ui/server_users_panel.h)**
+  - Dockable right-side member roster panel (persisted in `config.ini`) with left-click quick profile and context menu actions (profile, poke, roles, kick, ban, delete user).
+
+- **[ui/stream_picker_popup.h](../ui/stream_picker_popup.h)** / **[ui/stream_viewer.h](../ui/stream_viewer.h)**
+  - Stream source picker (Screen, Window, Camera + resolution/FPS/bitrate/audio) and standalone stream viewer window with volume/mute/fullscreen controls.
+
+- **[ui/ban_list_popup.h](../ui/ban_list_popup.h)**
+  - Admin dialogs for banning users, viewing/unbanning the server ban list, and permanent cascade user deletion.
+
 - **Dialog Popups:**
   - `ui/connection_popup.h`: Server connection status and errors.
   - `ui/password_popup.h`: Server and room password prompts.
-  - `ui/settings_popup.h`: General (Theme, Cache Purge), Voice (Device, VAD, Test), Audio (Playback, SFX), and About (Repo, Updates).
+  - `ui/settings_popup.h`: General (Theme, Cache Purge), Voice (Device, VAD, Noise Suppression, Test), Audio (Playback, SFX), Streaming (Encoder, Quality), and About (Version, Qt Version, Updates).
   - `ui/my_info.h`: Current user profile, avatar upload, and uptime.
-  - `ui/user_info_popup.h`: Target user profile card displaying assigned roles.
-  - `ui/server_users_popup.h`: Full server member roster with poke and profile shortcuts.
+  - `ui/user_info_popup.h`: Target user profile card displaying assigned roles and moderation actions.
+  - `ui/server_users_popup.h`: Full server member roster popup with poke and profile shortcuts.
   - `ui/user_volume_popup.h`: Slider to adjust individual user playback volume.
   - `ui/roles_popup.h` & `ui/user_roles_popup.h`: Role creation and assignment management.
   - `ui/create_room.h` & `ui/room_settings_popup.h`: Room creation and configuration.
   - `ui/claim_admin.h`: Dialog to input initial server setup key.
+
+---
+
+## 7. Packaging & Deployment
+
+- **[deploy_linux.sh](../deploy_linux.sh)**
+  - Bundles `Echo`, `ChatProtocol.asn`, `assets/`, `styles/`, non-system shared libraries (`lib/`), Qt6 plugins (`plugins/`), `qt.conf`, and `Echo.desktop` into a portable `dist/Echo-*-linux-x86_64.tar.gz` archive.

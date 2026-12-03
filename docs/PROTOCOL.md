@@ -29,7 +29,7 @@ All TCP packets use a 2-byte big-endian length prefix followed by raw ASN.1 DER 
 
 ## 3. ASN.1 Protocol Messages (`ProtocolMessage` Choice)
 
-Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[34]`:
+Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[43]`:
 
 | Tag | Name | Type | Direction | Description |
 |---|---|---|---|---|
@@ -68,6 +68,15 @@ Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[34]`:
 | `[32]` | `poke-user` | `PokeUser` | Client → Server | Sends attention alert toast to target user |
 | `[33]` | `get-members-req` | `GetMembersReq` | Client → Server | Requests server member list |
 | `[34]` | `get-member-detail-req` | `GetMemberDetailReq` | Client → Server | Requests detail profile card for target user |
+| `[35]` | `stream-state-update` | `StreamStateUpdate` | Client → Server | Starts or stops a live stream (source, resolution, FPS, bitrate, title) |
+| `[36]` | `stream-watch-req` | `StreamWatchReq` | Client → Server | Subscribes or unsubscribes from a streamer's UDP video/audio feed |
+| `[37]` | `get-stream-info-req` | `GetStreamInfoReq` | Client → Server | Requests active stream metadata and viewer count |
+| `[38]` | `stream-info` | `StreamInfo` | Server → Client | Returns active stream metadata and viewer count |
+| `[39]` | `ban-user` | `BanUser` | Client → Server | Bans a user by ID with optional reason and disconnects them |
+| `[40]` | `unban-user` | `UnbanUser` | Client → Server | Removes a user from the server ban list |
+| `[41]` | `get-ban-list-req` | `GetBanListReq` | Client → Server | Requests the server ban list |
+| `[42]` | `ban-list` | `BanList` | Server → Client | Returns list of banned users, reasons, and timestamps |
+| `[43]` | `delete-user` | `DeleteUser` | Client → Server | Admin-only full cascade deletion of a user, messages, roles, bans, and files |
 
 ---
 
@@ -97,6 +106,11 @@ Returned inside `response` tag `[2]` with status (`SUCCESS = 200`, `FAILED = 500
 | 17 | `RESPONSE_POKE_USER` | Status of poke delivery |
 | 18 | `RESPONSE_POKED` | Incoming poke notification (format: `<sender_name>:<sender_id>:<msg>`) |
 | 19 | `RESPONSE_CHAT` | Chat send rejection (e.g., rate limit timeout) |
+| 20 | `RESPONSE_BAN_USER` | Result of ban user action |
+| 21 | `RESPONSE_UNBAN_USER` | Result of unban user action |
+| 22 | `RESPONSE_BANNED` | Notification sent to target user when banned (followed by disconnect) |
+| 23 | `RESPONSE_DELETE_USER` | Result of admin delete user action |
+| 24 | `RESPONSE_USER_DELETED` | Notification sent to target user when their account is deleted |
 
 ---
 
@@ -122,14 +136,17 @@ struct voice_packet_header_t {
 ```
 
 The implementation copies this native packed struct directly without
-byte-order conversion; current supported Windows builds are little-endian.
+byte-order conversion; supported Windows and Linux x86-64 builds are little-endian.
 
 ### Packet Types
 
-- **`VOICE_PING` (1):** Keep-alive heartbeat sent every 2 seconds.
+- **`VOICE_PING` (1):** Keep-alive heartbeat sent every 2 seconds (server sweeps peers stale > 15s).
 - **`VOICE_DATA` (2):** Audio payload. Header is followed immediately by Opus encoded byte stream.
 - **`VOICE_LEAVE` (3):** Sent when leaving channel to immediately flush client from routing table.
 - **`VOICE_STATE` (4):** Informs server/peers of mute/deaf state changes.
+- **`VOICE_STREAM_VIDEO` (5):** Chunked H.264/MPEG-4 live stream video frame relayed to subscribed viewers.
+- **`VOICE_STREAM_KEYFRAME_REQ` (6):** Viewer/server request asking the streamer to emit an immediate IDR keyframe.
+- **`VOICE_STREAM_AUDIO` (7):** 48kHz stereo Opus stream audio packet relayed to subscribed viewers.
 
 ### Audio Codec Parameters
 
