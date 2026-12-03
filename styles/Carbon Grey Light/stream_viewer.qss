@@ -1,0 +1,81 @@
+#stream_viewer_window {
+    background-color: ${background};
+    border: 2px solid ${border};
+}
+
+#stream_body_panel {
+    background-color: ${background};
+    border: none;
+}
+
+#stream_title_lbl {
+    color: ${foreground};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+#stream_info_bar {
+    background-color: ${card};
+    border: 1px solid ${border};
+    border-radius: 6px;
+}
+
+#stream_stat_lbl {
+    color: ${muted_foreground};
+    font-size: 12px;
+    background: transparent;
+    border: none;
+}
+
+#stream_fps_lbl {
+    color: ${foreground};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+#stream_bitrate_lbl {
+    color: ${primary};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+#stream_viewers_lbl {
+    color: ${foreground};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+    border: none;
+}
+
+#stream_fs_btn {
+    background-color: ${secondary};
+    color: ${foreground};
+    border: 1px solid ${border};
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 11px;
+}
+
+#stream_fs_btn:hover {
+    background-color: ${accent};
+}
+
+#stream_stop_btn {
+    background-color: ${destructive};
+    color: #ffffff;
+    border: none;
+    border-radius: 5px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+#stream_stop_btn:hover {
+    background-color: ${destructive};
+}
