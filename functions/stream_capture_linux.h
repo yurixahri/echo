@@ -1,7 +1,8 @@
 #ifndef CLIENT_STREAM_CAPTURE_LINUX_H
 #define CLIENT_STREAM_CAPTURE_LINUX_H
 
-#ifdef Q_OS_LINUX
+#include <QtGlobal>
+#if defined(Q_OS_LINUX) || defined(__linux__)
 
 #include <QObject>
 #include <QImage>
@@ -407,5 +408,5 @@ private:
     QByteArray rx_buf;
 };
 
-#endif // Q_OS_LINUX
+#endif // Q_OS_LINUX || __linux__
 #endif // CLIENT_STREAM_CAPTURE_LINUX_H

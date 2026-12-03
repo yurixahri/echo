@@ -849,9 +849,12 @@ inline void voice_handle_output_device_error() {
     in_error_handling = true;
 
     if (voice_client.audio_sink) {
-        voice_client.audio_sink->stop();
-        delete voice_client.audio_sink;
+        QAudioSink *old_sink = voice_client.audio_sink;
         voice_client.audio_sink = nullptr;
+        voice_client.output_stream = nullptr;
+        old_sink->disconnect();
+        old_sink->stop();
+        old_sink->deleteLater();
     }
     voice_client.output_stream = nullptr;
     voice_client.current_active_output_device_id.clear();
@@ -894,9 +897,14 @@ inline void voice_handle_input_device_error() {
     in_error_handling = true;
 
     if (voice_client.audio_source) {
-        voice_client.audio_source->stop();
-        delete voice_client.audio_source;
+        QAudioSource *old_src = voice_client.audio_source;
+        QIODevice *old_io = voice_client.input_stream;
         voice_client.audio_source = nullptr;
+        voice_client.input_stream = nullptr;
+        if (old_io) old_io->disconnect();
+        old_src->disconnect();
+        old_src->stop();
+        old_src->deleteLater();
     }
     voice_client.input_stream = nullptr;
     voice_client.current_active_input_device_id.clear();
@@ -949,10 +957,14 @@ inline void voice_on_audio_inputs_changed() {
 
 inline void voice_start_audio_input() {
     if (voice_client.audio_source) {
-        voice_client.audio_source->stop();
-        delete voice_client.audio_source;
+        QAudioSource *old_src = voice_client.audio_source;
+        QIODevice *old_io = voice_client.input_stream;
         voice_client.audio_source = nullptr;
         voice_client.input_stream = nullptr;
+        if (old_io) old_io->disconnect();
+        old_src->disconnect();
+        old_src->stop();
+        old_src->deleteLater();
     }
 
     QAudioDevice device = voice_input_device();
@@ -976,19 +988,19 @@ inline void voice_start_audio_input() {
         return;
     }
 
-    QObject::connect(voice_client.audio_source, &QAudioSource::stateChanged, [](QAudio::State state) {
+    QObject::connect(voice_client.audio_source, &QAudioSource::stateChanged, voice_worker().context, [](QAudio::State state) {
         if (voice_client.audio_source && (state == QAudio::StoppedState || voice_client.audio_source->error() != QAudio::NoError)) {
             if (voice_client.audio_source->error() != QAudio::NoError) {
                 qWarning() << "Microphone error, state:" << state << "error:" << voice_client.audio_source->error();
-                voice_handle_input_device_error();
+                voice_post([]() { voice_handle_input_device_error(); });
             }
         }
     });
-    QObject::connect(voice_client.input_stream, &QIODevice::readyRead, []() {
+    QObject::connect(voice_client.input_stream, &QIODevice::readyRead, voice_worker().context, []() {
         if (!voice_client.input_stream || !voice_client.audio_source) return;
         if (voice_client.audio_source->error() != QAudio::NoError ||
             voice_client.audio_source->state() == QAudio::StoppedState) {
-            voice_handle_input_device_error();
+            voice_post([]() { voice_handle_input_device_error(); });
             return;
         }
 
@@ -1091,10 +1103,12 @@ inline void voice_start_audio_input() {
 
 inline void voice_start_audio_output() {
     if (voice_client.audio_sink) {
-        voice_client.audio_sink->stop();
-        delete voice_client.audio_sink;
+        QAudioSink *old_sink = voice_client.audio_sink;
         voice_client.audio_sink = nullptr;
         voice_client.output_stream = nullptr;
+        old_sink->disconnect();
+        old_sink->stop();
+        old_sink->deleteLater();
     }
 
     QAudioDevice device = voice_output_device();
@@ -1118,11 +1132,11 @@ inline void voice_start_audio_output() {
         return;
     }
 
-    QObject::connect(voice_client.audio_sink, &QAudioSink::stateChanged, [](QAudio::State state) {
+    QObject::connect(voice_client.audio_sink, &QAudioSink::stateChanged, voice_worker().context, [](QAudio::State state) {
         if (voice_client.audio_sink && (state == QAudio::StoppedState || voice_client.audio_sink->error() != QAudio::NoError)) {
             if (voice_client.audio_sink->error() != QAudio::NoError) {
                 qWarning() << "Playback error, state:" << state << "error:" << voice_client.audio_sink->error();
-                voice_handle_output_device_error();
+                voice_post([]() { voice_handle_output_device_error(); });
             }
         }
     });
@@ -1475,23 +1489,30 @@ inline void voice_stop_channel_impl(bool notify_server) {
     voice_client.current_active_output_device_id.clear();
 
     if (voice_client.audio_source) {
-        voice_client.audio_source->stop();
-        delete voice_client.audio_source;
+        QAudioSource *old_src = voice_client.audio_source;
+        QIODevice *old_io = voice_client.input_stream;
         voice_client.audio_source = nullptr;
         voice_client.input_stream = nullptr;
+        if (old_io) old_io->disconnect();
+        old_src->disconnect();
+        old_src->stop();
+        old_src->deleteLater();
     }
 
     if (voice_client.audio_sink) {
-        voice_client.audio_sink->stop();
-        delete voice_client.audio_sink;
+        QAudioSink *old_sink = voice_client.audio_sink;
         voice_client.audio_sink = nullptr;
         voice_client.output_stream = nullptr;
+        old_sink->disconnect();
+        old_sink->stop();
+        old_sink->deleteLater();
     }
 
     if (voice_client.playback_timer) {
-        voice_client.playback_timer->stop();
-        delete voice_client.playback_timer;
+        QTimer *old_t = voice_client.playback_timer;
         voice_client.playback_timer = nullptr;
+        old_t->stop();
+        old_t->deleteLater();
     }
 
     {
@@ -1787,16 +1808,22 @@ inline void voice_stop_mic_test() {
             voice_client.current_active_input_device_id.clear();
             voice_client.current_active_output_device_id.clear();
             if (voice_client.audio_source) {
-                voice_client.audio_source->stop();
-                delete voice_client.audio_source;
+                QAudioSource *old_src = voice_client.audio_source;
+                QIODevice *old_io = voice_client.input_stream;
                 voice_client.audio_source = nullptr;
                 voice_client.input_stream = nullptr;
+                if (old_io) old_io->disconnect();
+                old_src->disconnect();
+                old_src->stop();
+                old_src->deleteLater();
             }
             if (voice_client.audio_sink) {
-                voice_client.audio_sink->stop();
-                delete voice_client.audio_sink;
+                QAudioSink *old_sink = voice_client.audio_sink;
                 voice_client.audio_sink = nullptr;
                 voice_client.output_stream = nullptr;
+                old_sink->disconnect();
+                old_sink->stop();
+                old_sink->deleteLater();
             }
         }
     });

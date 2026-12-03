@@ -592,10 +592,12 @@ struct stream_audio_player_t {
             dev_watcher = nullptr;
         }
         if (sink) {
-            sink->stop();
-            delete sink;
+            QAudioSink *old_sink = sink;
             sink = nullptr;
             out_io = nullptr;
+            old_sink->disconnect();
+            old_sink->stop();
+            old_sink->deleteLater();
         }
         if (decoder) {
             opus_decoder_destroy(decoder);
@@ -622,10 +624,12 @@ struct stream_audio_player_t {
         }
 
         if (sink) {
-            sink->stop();
-            delete sink;
+            QAudioSink *old_sink = sink;
             sink = nullptr;
             out_io = nullptr;
+            old_sink->disconnect();
+            old_sink->stop();
+            old_sink->deleteLater();
         }
 
         QAudioFormat fmt;
