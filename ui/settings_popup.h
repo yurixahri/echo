@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -84,6 +85,31 @@ inline QWidget* create_general_settings_page() {
         }
     });
     layout->addWidget(theme_combo);
+
+    layout->addSpacing(14);
+    QLabel *conn_title = new QLabel("Connection");
+    conn_title->setObjectName("popup_section_title");
+    layout->addWidget(conn_title);
+
+    QLabel *port_label = new QLabel("Default Server Port (used when no :port is specified)");
+    port_label->setObjectName("popup_muted_lbl");
+    layout->addWidget(port_label);
+
+    QSpinBox *port_spin = new QSpinBox();
+    port_spin->setRange(1, 65535);
+    port_spin->setFixedHeight(32);
+    {
+        QReadLocker lk(&config.lock);
+        port_spin->setValue(qBound(1, config.default_port, 65535));
+    }
+    QObject::connect(port_spin, qOverload<int>(&QSpinBox::valueChanged), [](int val) {
+        {
+            QWriteLocker lk(&config.lock);
+            config.default_port = qBound(1, val, 65535);
+        }
+        write_config_async();
+    });
+    layout->addWidget(port_spin);
 
     layout->addSpacing(14);
     QLabel *storage_title = new QLabel("Storage & Cache");

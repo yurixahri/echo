@@ -1,0 +1,97 @@
+QToolTip, QLabel#qtooltip_label {
+    background-color: ${popover};
+    color: ${popover_foreground};
+    border: 1px solid ${border};
+    border-radius: 0px;
+    padding: 5px 8px;
+    font-size: 12px;
+}
+
+QMenu, QMenu#server_context_menu, QMenu#room_context_menu, QMenu#chat_context_menu, QMenu#user_context_menu {
+    background-color: ${card};
+    color: ${foreground};
+    border: 1px solid ${border};
+    border-radius: 0px;
+    padding: 5px;
+}
+
+QMenu::item {
+    background-color: transparent;
+    color: ${foreground};
+    padding: 6px 12px;
+    border-radius: 4px;
+}
+
+QMenu::item:disabled {
+    color: ${muted_foreground};
+    background-color: transparent;
+}
+
+QMenu::item:selected {
+    background-color: ${primary};
+    color: ${primary_foreground};
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: ${border};
+    margin: 4px 6px;
+}
+
+QSpinBox {
+    background-color: ${input};
+    color: ${foreground};
+    border: 1px solid ${border};
+    border-radius: 4px;
+    padding: 0px 26px 0px 8px;
+    font-size: 13px;
+}
+
+QSpinBox:hover, QSpinBox:focus {
+    border-color: ${primary};
+}
+
+QSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 22px;
+    border: none;
+    border-left: 1px solid ${border};
+    border-bottom: 1px solid ${border};
+    border-top-right-radius: 4px;
+    background-color: transparent;
+}
+
+QSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 22px;
+    border: none;
+    border-left: 1px solid ${border};
+    border-bottom-right-radius: 4px;
+    background-color: transparent;
+}
+
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: ${popover};
+}
+
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed {
+    background-color: ${primary};
+}
+
+QSpinBox::up-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 5px solid ${foreground};
+}
+
+QSpinBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid ${foreground};
+}

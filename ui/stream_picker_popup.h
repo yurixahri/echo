@@ -48,14 +48,8 @@ inline QPopup* open_stream_picker_popup(QWidget *parent) {
     layout->addLayout(tab_row);
 
     QListWidget *source_list = new QListWidget();
+    source_list->setObjectName("stream_source_list");
     source_list->setFixedHeight(190);
-    source_list->setStyleSheet(QString(
-        "QListWidget { background: %1; border: 1px solid %2; border-radius: 6px; padding: 4px; color: %3; }"
-        "QListWidget::item { padding: 7px 10px; border-radius: 4px; }"
-        "QListWidget::item:selected { background: %4; color: %5; }"
-        "QListWidget::item:hover:!selected { background: %6; }"
-    ).arg(global_theme.background, global_theme.border, global_theme.foreground,
-          global_theme.primary, global_theme.primary_foreground, global_theme.accent));
     layout->addWidget(source_list);
 
     // Quality settings row

@@ -146,7 +146,7 @@ inline void update_server_users_panel_list(server_users_panel_t &panel, const QL
         // Avatar
         QLabel *avt_lbl = new QLabel(card);
         avt_lbl->setObjectName("server_users_avt");
-        avt_lbl->setStyleSheet("background: transparent;");
+        avt_lbl->setStyleSheet("QLabel#server_users_avt { background: transparent; }");
         avt_lbl->setFixedSize(32, 32);
         avt_lbl->setCursor(Qt::PointingHandCursor);
 

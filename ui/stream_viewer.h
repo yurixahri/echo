@@ -192,6 +192,7 @@ public:
         audio_mute_btn->setToolTip("Mute Stream Audio");
 
         audio_vol_slider = new QSlider(Qt::Horizontal, info_bar);
+        audio_vol_slider->setObjectName("stream_audio_slider");
         audio_vol_slider->setRange(0, 100);
         audio_vol_slider->setValue(100);
         audio_vol_slider->setFixedWidth(72);
@@ -291,14 +292,6 @@ public:
         setStyleSheet(get_stream_viewer_qss(theme_path));
         if (title_bar) {
             title_bar->setStyleSheet(get_title_bar_qss(theme_path));
-        }
-        if (audio_vol_slider) {
-            audio_vol_slider->setStyleSheet(QString(
-                "QSlider::groove:horizontal { border: none; height: 4px; background: %1; border-radius: 2px; }"
-                "QSlider::sub-page:horizontal { background: %2; border-radius: 2px; }"
-                "QSlider::handle:horizontal { background: %2; width: 12px; height: 12px; margin: -4px 0; border-radius: 6px; }"
-                "QSlider::handle:horizontal:hover { background: %3; }"
-            ).arg(global_theme.input, global_theme.primary, global_theme.ring));
         }
         update_audio_icon();
     }

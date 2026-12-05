@@ -116,8 +116,20 @@ inline void start_connection(server_t target_server, bool bypass_rate_limit = fa
         on_connection_start(target_server.address);
     }
 
+    uint16_t default_port = 5555;
+    {
+        QReadLocker lock(&config.lock);
+        default_port = static_cast<uint16_t>(qBound(1, config.default_port, 65535));
+    }
     QStringList args = target_server.address.split(":");
-    uint16_t port = args.size() <= 1 ? 5555 : args[1].toUInt();
+    uint16_t port = default_port;
+    if (args.size() > 1) {
+        bool ok = false;
+        uint parsed = args[1].toUInt(&ok);
+        if (ok && parsed > 0 && parsed <= 65535) {
+            port = static_cast<uint16_t>(parsed);
+        }
+    }
 
     QString host = args.value(0);
     client.network_thread = new QThread();

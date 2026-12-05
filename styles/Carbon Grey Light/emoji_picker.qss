@@ -1,0 +1,47 @@
+QFrame#emoji_picker_popup {
+    background-color: ${card};
+    border: 1px solid ${border};
+    border-radius: 6px;
+}
+
+QLabel#popup_section_title {
+    font-size: 11px;
+    font-weight: bold;
+    padding-left: 2px;
+    color: ${muted_foreground};
+    background: transparent;
+}
+
+QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+QPushButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    font-size: 16px;
+}
+
+QPushButton:hover {
+    background-color: ${popover};
+}
+
+QScrollBar:vertical {
+    border: none;
+    background: transparent;
+    width: 6px;
+    margin: 0px;
+    border-radius: 3px;
+}
+
+QScrollBar::handle:vertical {
+    background-color: ${border};
+    min-height: 20px;
+    border-radius: 3px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: ${primary};
+}

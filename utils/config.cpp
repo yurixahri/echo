@@ -14,6 +14,7 @@ static std::atomic<uint64_t> s_config_write_gen{0};
 struct config_snapshot_t {
     QString username;
     bool is_ssl = true;
+    int default_port = 5555;
     int voice_bitrate_kbps = 40;
     int input_volume = 100;
     int output_volume = 100;
@@ -49,6 +50,7 @@ static config_snapshot_t get_config_snapshot() {
     config_snapshot_t s;
     s.username = config.username;
     s.is_ssl = config.is_ssl;
+    s.default_port = config.default_port;
     s.voice_bitrate_kbps = config.voice_bitrate_kbps;
     s.input_volume = config.input_volume;
     s.output_volume = config.output_volume;
@@ -86,6 +88,7 @@ static bool write_config_snapshot_unlocked(const config_snapshot_t &s) {
 
     settings.setValue("settings/username", s.username);
     settings.setValue("settings/is_ssl", s.is_ssl);
+    settings.setValue("settings/default_port", s.default_port);
     settings.setValue("settings/voice_bitrate_kbps", s.voice_bitrate_kbps);
     settings.setValue("settings/input_volume", s.input_volume);
     settings.setValue("settings/output_volume", s.output_volume);
@@ -182,6 +185,7 @@ bool get_config(){
             QWriteLocker locker(&config.lock);
             config.username = "Anonymous";
             config.is_ssl = true;
+            config.default_port = 5555;
             config.voice_bitrate_kbps = 40;
             config.input_volume = 100;
             config.output_volume = 100;
@@ -207,6 +211,7 @@ bool get_config(){
 
     config.username = settings.value("settings/username", "Anonymous").toString();
     config.is_ssl = settings.value("settings/is_ssl", true).toBool();
+    config.default_port = qBound(1, settings.value("settings/default_port", 5555).toInt(), 65535);
     config.voice_bitrate_kbps = qBound(
         16, settings.value("settings/voice_bitrate_kbps", 40).toInt(), 64);
     config.input_volume = qBound(0, settings.value("settings/input_volume", 100).toInt(), 200);

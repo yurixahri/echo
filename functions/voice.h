@@ -1638,6 +1638,10 @@ inline void voice_start_channel_impl(
     QString parsed_server_entry = server_entry.trimmed();
     QString host;
     quint16 port = 5555;
+    {
+        QReadLocker lock(&config.lock);
+        port = static_cast<quint16>(qBound(1, config.default_port, 65535));
+    }
 
     if (parsed_server_entry.startsWith("[")) {
         int closing_bracket = parsed_server_entry.indexOf(']');

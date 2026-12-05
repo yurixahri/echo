@@ -3,13 +3,16 @@ unix: QT += dbus
 
 CONFIG += c++20
 TARGET = echo
-VERSION = 1.0.3
+VERSION = 1.0.4
 
 QMAKE_TARGET_PRODUCT = "Echo"
 QMAKE_TARGET_DESCRIPTION = "Echo Voice & Chat Client"
 QMAKE_TARGET_COPYRIGHT = "GNU General Public License v3.0"
 
-win32: RC_FILE = echo.rc
+win32 {
+    RC_FILE = echo.rc
+    RC_INCLUDEPATH += $$PWD
+}
 DEFINES += ECHO_VERSION=\\\"$$VERSION\\\"
 
 # Release build size optimizations (strip symbols + dead-code elimination)

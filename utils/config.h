@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
     QString username;
     bool is_ssl;
+    int default_port = 5555;
     int voice_bitrate_kbps = 40;
     int input_volume = 100;
     int output_volume = 100;

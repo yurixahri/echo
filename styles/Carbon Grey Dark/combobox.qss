@@ -1,0 +1,41 @@
+QComboBox {
+    background-color: ${input};
+    color: ${foreground};
+    border: 1px solid ${border};
+    border-radius: 4px;
+    padding: 4px 8px;
+    font-size: 13px;
+}
+
+QComboBox:hover {
+    border-color: ${primary};
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 20px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: ${card};
+    color: ${foreground};
+    selection-background-color: ${primary};
+    selection-color: ${primary_foreground};
+    border: 1px solid ${border};
+    border-radius: 0px;
+    padding: 3px;
+    outline: 0px;
+}
+
+QComboBox QAbstractItemView::item {
+    background-color: transparent;
+    color: ${foreground};
+    min-height: 24px;
+    padding: 4px 8px;
+    border-radius: 3px;
+}
+
+QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {
+    background-color: ${primary};
+    color: ${primary_foreground};
+}

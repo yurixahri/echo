@@ -473,3 +473,26 @@ QLabel#purge_status_lbl {
     color: ${primary};
     font-size: 11px;
 }
+
+/* Stream Picker Source List */
+QListWidget#stream_source_list {
+    background: ${background};
+    border: 1px solid ${border};
+    border-radius: 6px;
+    padding: 4px;
+    color: ${foreground};
+}
+
+QListWidget#stream_source_list::item {
+    padding: 7px 10px;
+    border-radius: 4px;
+}
+
+QListWidget#stream_source_list::item:selected {
+    background: ${primary};
+    color: ${primary_foreground};
+}
+
+QListWidget#stream_source_list::item:hover:!selected {
+    background: ${accent};
+}

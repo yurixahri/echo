@@ -11,6 +11,10 @@
 #include <QCoreApplication>
 #include <QComboBox>
 #include <QStyledItemDelegate>
+#include <QToolTip>
+#include <QPalette>
+#include <QStyle>
+#include <QApplication>
 #include <functional>
 
 struct theme {
@@ -58,41 +62,83 @@ inline QStringList get_available_themes() {
     return themes;
 }
 
+inline void theme_replace_tokens(QString &qss) {
+    QString pop_bg = global_theme.popover.isEmpty() ? global_theme.card : global_theme.popover;
+    QString pop_fg = global_theme.popover_foreground.isEmpty() ? global_theme.foreground : global_theme.popover_foreground;
+    qss.replace("${background}", global_theme.background);
+    qss.replace("${foreground}", global_theme.foreground);
+    qss.replace("${card}", global_theme.card);
+    qss.replace("${card_foreground}", global_theme.card_foreground);
+    qss.replace("${popover}", pop_bg);
+    qss.replace("${popover_foreground}", pop_fg);
+    qss.replace("${primary}", global_theme.primary);
+    qss.replace("${primary_foreground}", global_theme.primary_foreground);
+    qss.replace("${secondary}", global_theme.secondary);
+    qss.replace("${secondary_foreground}", global_theme.secondary_foreground);
+    qss.replace("${muted}", global_theme.muted);
+    qss.replace("${muted_foreground}", global_theme.muted_foreground);
+    qss.replace("${accent}", global_theme.accent);
+    qss.replace("${accent_foreground}", global_theme.accent_foreground);
+    qss.replace("${destructive}", global_theme.destructive);
+    qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
+    qss.replace("${border}", global_theme.border);
+    qss.replace("${input}", global_theme.input);
+    qss.replace("${ring}", global_theme.ring);
+    qss.replace("${close}", global_theme.close);
+}
+
+inline QString load_theme_qss_file(const QString &path, const QString &filename) {
+    QString full = QCoreApplication::applicationDirPath() + "/styles/" + path + "/" + filename;
+    QFile file(full);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        if (path != "default") {
+            file.setFileName(QCoreApplication::applicationDirPath() + "/styles/default/" + filename);
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return "";
+        } else {
+            return "";
+        }
+    }
+    QString qss = QString::fromUtf8(file.readAll());
+    theme_replace_tokens(qss);
+    return qss;
+}
+
+inline QString get_tooltip_qss() {
+    return load_theme_qss_file(theme_path, "global.qss");
+}
+
+inline void apply_global_tooltip_theme() {
+    QToolTip::hideText();
+    QPalette pal = QToolTip::palette();
+    QColor bg(global_theme.popover);
+    QColor fg(global_theme.popover_foreground);
+    pal.setColor(QPalette::ToolTipBase, bg);
+    pal.setColor(QPalette::ToolTipText, fg);
+    pal.setColor(QPalette::Window, bg);
+    pal.setColor(QPalette::WindowText, fg);
+    pal.setColor(QPalette::Text, fg);
+    QToolTip::setPalette(pal);
+
+    const QString qss = get_tooltip_qss();
+    if (qApp) {
+        qApp->setStyleSheet(QString());
+        qApp->setStyleSheet(qss);
+        for (QWidget *w : QApplication::topLevelWidgets()) {
+            if (w && w->objectName() == QLatin1String("qtooltip_label")) {
+                w->setPalette(pal);
+                w->setStyleSheet(qss);
+                if (w->style()) {
+                    w->style()->unpolish(w);
+                    w->style()->polish(w);
+                }
+                w->update();
+            }
+        }
+    }
+}
+
 inline QString get_combobox_qss() {
-    return QString(
-        "QComboBox {"
-        "  background-color: %1;"
-        "  color: %2;"
-        "  border: 1px solid %3;"
-        "  border-radius: 4px;"
-        "  padding: 4px 8px;"
-        "  font-size: 13px;"
-        "}"
-        "QComboBox:hover { border-color: %4; }"
-        "QComboBox::drop-down { border: none; width: 20px; }"
-        "QComboBox QAbstractItemView {"
-        "  background-color: %5;"
-        "  color: %2;"
-        "  selection-background-color: %4;"
-        "  selection-color: %6;"
-        "  border: 1px solid %3;"
-        "  border-radius: 4px;"
-        "  padding: 3px;"
-        "  outline: 0px;"
-        "}"
-        "QComboBox QAbstractItemView::item {"
-        "  background-color: transparent;"
-        "  color: %2;"
-        "  min-height: 24px;"
-        "  padding: 4px 8px;"
-        "  border-radius: 3px;"
-        "}"
-        "QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {"
-        "  background-color: %4;"
-        "  color: %6;"
-        "}"
-    ).arg(global_theme.input, global_theme.foreground, global_theme.border,
-          global_theme.primary, global_theme.card, global_theme.primary_foreground);
+    return load_theme_qss_file(theme_path, "combobox.qss");
 }
 
 inline void style_combobox(QComboBox *combo) {
@@ -142,9 +188,9 @@ inline QString get_title_bar_qss(QString &path){
         qss.replace("${foreground}", global_theme.foreground);
         qss.replace("${muted_foreground}", global_theme.muted_foreground);
         qss.replace("${close}", global_theme.close);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -165,9 +211,9 @@ inline QString get_central_qss(QString &path){
         qss.replace("${popover_foreground}", global_theme.popover_foreground);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -185,9 +231,9 @@ inline QString get_side_bar_qss(QString &path){
         qss.replace("${primary_foreground}", global_theme.primary_foreground);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -207,9 +253,9 @@ inline QString get_main_area_qss(QString &path){
         qss.replace("${primary_foreground}", global_theme.primary_foreground);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -228,9 +274,9 @@ inline QString get_chat_area_qss(QString &path){
         qss.replace("${primary}", global_theme.primary);
         qss.replace("${primary_foreground}", global_theme.primary_foreground);
         qss.replace("${ring}", global_theme.ring);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -251,9 +297,10 @@ inline QString get_popup_qss(QString &path){
         qss.replace("${muted_foreground}", global_theme.muted_foreground);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
-        return qss;
+        qss.replace("${accent}", global_theme.accent);
+        return qss + "\n" + get_tooltip_qss();
     }else{
-        return "";
+        return get_tooltip_qss();
     }
 }
 
@@ -274,9 +321,9 @@ inline QString get_roles_popup_qss(const QString &path){
         qss.replace("${destructive_foreground}", global_theme.destructive_foreground);
         qss.replace("${muted}", global_theme.muted);
         qss.replace("${muted_foreground}", global_theme.muted_foreground);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }
-    return "";
+    return get_tooltip_qss();
 }
 
 inline QString get_toast_qss(const QString &path){
@@ -319,13 +366,15 @@ inline QString get_stream_viewer_qss(const QString &path){
         qss.replace("${accent}", global_theme.accent);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${muted_foreground}", global_theme.muted_foreground);
-        return qss;
+        qss.replace("${input}", global_theme.input);
+        qss.replace("${ring}", global_theme.ring);
+        return qss + "\n" + get_tooltip_qss();
     }
     return QString(
         "#stream_viewer_window { background-color: %1; border: 2px solid %2; }"
         "#stream_body_panel { background-color: %1; border: none; }"
         "#stream_info_bar { background-color: %3; border: 1px solid %2; border-radius: 6px; }"
-    ).arg(global_theme.background, global_theme.border, global_theme.card);
+    ).arg(global_theme.background, global_theme.border, global_theme.card) + "\n" + get_tooltip_qss();
 }
 
 inline QString get_server_users_panel_qss(const QString &path){
@@ -344,7 +393,7 @@ inline QString get_server_users_panel_qss(const QString &path){
         qss.replace("${primary_foreground}", global_theme.primary_foreground);
         qss.replace("${destructive}", global_theme.destructive);
         qss.replace("${ring}", global_theme.ring);
-        return qss;
+        return qss + "\n" + get_tooltip_qss();
     }
     return QString(
         "QWidget#server_users_panel { background-color: %1; border-radius: 5px; }"
@@ -359,54 +408,17 @@ inline QString get_server_users_panel_qss(const QString &path){
         "QLabel#server_users_avt { background: transparent; background-color: transparent; border: none; }"
         "QLabel#role_name_lbl { font-weight: bold; font-size: 13px; color: %3; background: transparent; }"
         "QLabel#member_status_admin { color: #eab308; font-size: 11px; font-weight: 500; background: transparent; }"
-    ).arg(global_theme.muted, global_theme.border, global_theme.foreground, global_theme.muted_foreground, global_theme.input);
+    ).arg(global_theme.muted, global_theme.border, global_theme.foreground, global_theme.muted_foreground, global_theme.input) + "\n" + get_tooltip_qss();
 }
 
 inline QString get_emoji_picker_qss(const QString &path) {
-    Q_UNUSED(path);
-    return QString(
-        "QFrame#emoji_picker_popup {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  border-radius: 6px;"
-        "}"
-        "QLabel#popup_section_title {"
-        "  font-size: 11px;"
-        "  font-weight: bold;"
-        "  padding-left: 2px;"
-        "  color: %3;"
-        "  background: transparent;"
-        "}"
-        "QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {"
-        "  background: transparent;"
-        "  border: none;"
-        "}"
-        "QPushButton {"
-        "  background: transparent;"
-        "  border: none;"
-        "  border-radius: 4px;"
-        "  font-size: 16px;"
-        "}"
-        "QPushButton:hover {"
-        "  background-color: %4;"
-        "}"
-        "QScrollBar:vertical {"
-        "  border: none;"
-        "  background: transparent;"
-        "  width: 6px;"
-        "  margin: 0px;"
-        "  border-radius: 3px;"
-        "}"
-        "QScrollBar::handle:vertical {"
-        "  background-color: %2;"
-        "  min-height: 20px;"
-        "  border-radius: 3px;"
-        "}"
-        "QScrollBar::handle:vertical:hover {"
-        "  background-color: %5;"
-        "}"
-    ).arg(global_theme.card, global_theme.border, global_theme.muted_foreground,
-          global_theme.popover, global_theme.primary);
+    return load_theme_qss_file(path, "emoji_picker.qss") + "\n" + get_tooltip_qss();
+}
+
+inline QString get_chat_embed_qss(const QString &path, const QString &accent_color) {
+    QString qss = load_theme_qss_file(path, "chat_embed.qss");
+    qss.replace("${embed_accent}", accent_color);
+    return qss;
 }
 
 inline QPixmap colored_svg(const QString &path, const QColor &color, const QSize &size){

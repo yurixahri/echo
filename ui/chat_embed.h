@@ -499,38 +499,7 @@ inline void apply_chat_embed_card_theme(QWidget *card) {
     else if (platform == "tiktok") accent_color = "#ff0050";
     else if (platform == "twitch") accent_color = "#9146ff";
 
-    card->setStyleSheet(QString(
-        "QWidget#chat_embed_card {"
-        "  background-color: %1;"
-        "  border: 1px solid %2;"
-        "  border-left: 4px solid %3;"
-        "  border-radius: 6px;"
-        "  margin-top: 6px;"
-        "}"
-        "QLabel#chat_embed_site {"
-        "  font-size: 11px; font-weight: bold; color: %4; background: transparent; letter-spacing: 0.6px;"
-        "}"
-        "QLabel#chat_embed_author {"
-        "  font-size: 12px; font-weight: 600; color: %5; background: transparent;"
-        "}"
-        "QLabel#chat_embed_title {"
-        "  font-size: 14px; font-weight: bold; color: %6; background: transparent;"
-        "}"
-        "QLabel#chat_embed_title:hover { text-decoration: underline; }"
-        "QLabel#chat_embed_desc {"
-        "  font-size: 12px; color: %4; background: transparent; line-height: 1.3;"
-        "}"
-        "QLabel#chat_embed_media {"
-        "  background: transparent; border-radius: 6px; margin-top: 4px;"
-        "}"
-    ).arg(
-        global_theme.card,             // %1
-        global_theme.border,           // %2
-        accent_color,                  // %3
-        global_theme.muted_foreground, // %4
-        global_theme.foreground,       // %5
-        global_theme.primary           // %6
-    ));
+    card->setStyleSheet(get_chat_embed_qss(theme_path, accent_color));
 }
 
 inline void update_all_chat_embed_themes(QWidget *root) {

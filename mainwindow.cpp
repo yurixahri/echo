@@ -461,6 +461,7 @@ QString MainWindow::get_room_name(uint64_t room_id) const {
 
 void MainWindow::set_ui_style(){
     load_theme(theme_path);
+    apply_global_tooltip_theme();
     if (title_bar) title_bar->setStyleSheet(get_title_bar_qss(theme_path));
     if (centralWidget()) centralWidget()->setStyleSheet(get_central_qss(theme_path));
     if (side_bar) side_bar->setStyleSheet(get_side_bar_qss(theme_path));

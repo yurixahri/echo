@@ -79,3 +79,28 @@
 #stream_stop_btn:hover {
     background-color: ${destructive};
 }
+
+/* Stream Audio Volume Slider */
+QSlider#stream_audio_slider::groove:horizontal {
+    border: none;
+    height: 4px;
+    background: ${input};
+    border-radius: 2px;
+}
+
+QSlider#stream_audio_slider::sub-page:horizontal {
+    background: ${primary};
+    border-radius: 2px;
+}
+
+QSlider#stream_audio_slider::handle:horizontal {
+    background: ${primary};
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+
+QSlider#stream_audio_slider::handle:horizontal:hover {
+    background: ${ring};
+}
