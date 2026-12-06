@@ -41,9 +41,12 @@ see [API_REFERENCE.md](API_REFERENCE.md).
 
 - **[utils/config.h](../utils/config.h)** / **[utils/config.cpp](../utils/config.cpp)**
   - Thread-safe configuration manager with `QReadWriteLock`.
-  - Manages audio settings, theme selection, saved servers, per-server room passwords, and per-server user volumes (`[servers/serverX/user_volumes]`).
+  - Manages audio settings, default port (`5555`), theme selection, saved servers, per-server room passwords, and per-server user volumes (`[servers/serverX/user_volumes]`).
   - Implements non-blocking `write_config_async()` via `QThreadPool` with atomic generation counter to coalesce rapid writes (e.g. slider drags).
   - Keeps synchronous `write_config()` exclusively for application shutdown.
+
+- **[utils/udp_crypto.h](../utils/udp_crypto.h)**
+  - Header-only RFC 8439 ChaCha20-Poly1305 AEAD implementation for per-room UDP voice & stream encryption (`udp_encrypt_packet`, `udp_decrypt_packet`).
 
 - **[utils/asn1_parser.h](../utils/asn1_parser.h)**
   - Wrapper around `libtasn1`.
@@ -65,6 +68,7 @@ see [API_REFERENCE.md](API_REFERENCE.md).
 
 - **[functions/voice.h](../functions/voice.h)**
   - Low-latency UDP voice pipeline running on dedicated `VoiceWorker` and `VoiceUdpWorker` threads.
+  - Supports per-room ChaCha20-Poly1305 AEAD encryption (with previous-key fallback during server key rotation) when SSL is enabled.
   - Audio capture via `QAudioSource` (48kHz mono 16-bit PCM) and playback via `QAudioSink` (non-blocking `reset()` teardown).
   - Audio encoding/decoding via `libopus`.
   - Voice Activity Detection (VAD) with decibel threshold calculation and optional real-time 512-pt STFT Wiener noise suppression.
@@ -113,7 +117,7 @@ see [API_REFERENCE.md](API_REFERENCE.md).
   - Top header displaying server name, Disconnect, My Profile, Server Users, and Server Menu (`⋯`).
 
 - **[ui/room_view.h](../ui/room_view.h)**
-  - Tree-style list of rooms showing occupants, password locks, and speaking indicators.
+  - Tree-style list of rooms showing occupants, voice user capacity (`X / Y`), password locks, and speaking indicators.
 
 - **[ui/voice_panel.h](../ui/voice_panel.h)**
   - Bottom-left status card showing active voice channel, mute/deafen buttons, and disconnect button.

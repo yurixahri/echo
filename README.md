@@ -22,12 +22,12 @@ I can't wait Teamspeak 6 to update feature like centralize message, stable serve
 ## Quick Review
 - **Doesn't require registering an account to login** (per-server UUID identity)
 - **Cross-Platform (Windows & Linux):** Runs natively on Windows (static build) and Linux (X11 & Wayland with PipeWire/PulseAudio).
-- **Low-Latency Voice & Noise Suppression:** High-performance UDP pipeline with Opus codec (48kHz mono, configurable 16–128 kbps bitrate), VAD, and optional real-time STFT Wiener noise suppression.
+- **Low-Latency Encrypted Voice & Noise Suppression:** High-performance UDP pipeline with Opus codec (48kHz mono, configurable 16–128 kbps bitrate), VAD, optional real-time STFT Wiener noise suppression, and per-room ChaCha20-Poly1305 AEAD encryption when connected over SSL.
 - **Live Streaming (Video + Audio):** Share your screen, application window, or camera with synchronized stereo Opus audio (DXGI/WGC + WASAPI on Windows; X11 + Wayland xdg-desktop-portal + PulseAudio/PipeWire monitor on Linux).
 - **Decoupled Architecture:** Talk in one channel while chatting in another without interruption.
 - **Privacy & Sliding Window Media:** Chat images are rendered entirely in RAM (up to 20 images buffered) and never written to disk cache. Hard deletion permanently purges message rows and files.
 - **Pure QSS Theming & Hot-Reload:** 10+ built-in themes driven by `global_values.ini`. Change themes instantly at runtime without restarting.
-- **Granular Permissions, Roles & Moderation:** Power-level hierarchy for channel join and talk powers, enforced in real time, plus kick, ban/unban, ban list, and full-cascade admin user deletion.
+- **Granular Permissions, Roles, Room Limits & Moderation:** Power-level hierarchy for channel join and talk powers, per-room voice user capacity limits (`X / Y`), kick, ban/unban, ban list, and full-cascade admin user deletion.
 - **Rich Chat:** Live Markdown preview, link embed cards, emoji picker, code blocks, and chunked attachment uploads (up to 10MB).
 
 ---

@@ -7,8 +7,8 @@
 ## 1. Network Transport Overview
 
 Communication uses two decoupled protocols:
-1. **Control & Chat Protocol (TCP):** ASN.1 DER-encoded messages over TCP (default port `5555`). The client can initiate TLS, but the bundled server accepts plain TCP; use a TLS-terminating proxy for encrypted deployments.
-2. **Voice Audio Protocol (UDP):** Low-latency binary packets over UDP on the same port (`5555`) with Opus-encoded audio.
+1. **Control & Chat Protocol (TCP):** ASN.1 DER-encoded messages over TCP (default port `5555`). The client can initiate TLS, and the bundled server pairs with a TLS-terminating proxy (e.g., Nginx `stream` or `frp`) for encrypted deployments.
+2. **Voice & Stream Protocol (UDP):** Low-latency binary packets over UDP on the same port (`5555`) with Opus audio and H.264/MPEG-4 video. When SSL is enabled, UDP payloads are encrypted with per-room RFC 8439 ChaCha20-Poly1305 AEAD keys delivered over TCP.
 
 ---
 
@@ -29,7 +29,7 @@ All TCP packets use a 2-byte big-endian length prefix followed by raw ASN.1 DER 
 
 ## 3. ASN.1 Protocol Messages (`ProtocolMessage` Choice)
 
-Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[43]`:
+Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[44]`:
 
 | Tag | Name | Type | Direction | Description |
 |---|---|---|---|---|
@@ -42,7 +42,7 @@ Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[43]`:
 | `[6]` | `claim-admin-privilege` | `ClaimAdminPrivilege` | Client → Server | Submits one-time setup token to claim admin |
 | `[7]` | `member_list` | `MemberList` | Server → Client | Returns list of all registered server members |
 | `[8]` | `member_detail` | `MemberDetail` | Server → Client | Detailed member card info (join date, roles) |
-| `[9]` | `room_list` | `RoomList` | Server → Client | Full list of rooms, occupant users, power levels |
+| `[9]` | `room_list` | `RoomList` | Server → Client | Full list of rooms, occupant users, power levels, and `limit-clients` |
 | `[10]` | `create-room` | `CreateRoom` | Client → Server | Request to create a new room with permissions |
 | `[11]` | `join-room` | `JoinRoom` | Client → Server | Authenticates & joins chat (0) or voice (1) room |
 | `[12]` | `update-server-settings` | `UpdateServerSettings` | Client → Server | Admin updates server display name or password |
@@ -64,7 +64,7 @@ Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[43]`:
 | `[28]` | `user-roles-list` | `UserRolesList` | Server → Client | List of roles showing checked state for target user |
 | `[29]` | `assign-user-roles` | `AssignUserRoles` | Client → Server | Submits comma-separated list of roles for user |
 | `[30]` | `kick-user` | `KickUser` | Client → Server | Removes target user from voice (current implementation) |
-| `[31]` | `update-room` | `UpdateRoom` | Client → Server | Updates room name, password, and power thresholds |
+| `[31]` | `update-room` | `UpdateRoom` | Client → Server | Updates room name, password, power thresholds, and `limit-clients` |
 | `[32]` | `poke-user` | `PokeUser` | Client → Server | Sends attention alert toast to target user |
 | `[33]` | `get-members-req` | `GetMembersReq` | Client → Server | Requests server member list |
 | `[34]` | `get-member-detail-req` | `GetMemberDetailReq` | Client → Server | Requests detail profile card for target user |
@@ -77,6 +77,7 @@ Defined in `ChatProtocol.asn`. Messages are indexed by tag `[0]` through `[43]`:
 | `[41]` | `get-ban-list-req` | `GetBanListReq` | Client → Server | Requests the server ban list |
 | `[42]` | `ban-list` | `BanList` | Server → Client | Returns list of banned users, reasons, and timestamps |
 | `[43]` | `delete-user` | `DeleteUser` | Client → Server | Admin-only full cascade deletion of a user, messages, roles, bans, and files |
+| `[44]` | `udp-session-key` | `UdpSessionKey` | Server → Client | Delivers 32-byte per-room ChaCha20-Poly1305 key (`key`, `room-id`) on voice join & rotation |
 
 ---
 
@@ -144,9 +145,24 @@ byte-order conversion; supported Windows and Linux x86-64 builds are little-endi
 - **`VOICE_DATA` (2):** Audio payload. Header is followed immediately by Opus encoded byte stream.
 - **`VOICE_LEAVE` (3):** Sent when leaving channel to immediately flush client from routing table.
 - **`VOICE_STATE` (4):** Informs server/peers of mute/deaf state changes.
-- **`VOICE_STREAM_VIDEO` (5):** Chunked H.264/MPEG-4 live stream video frame relayed to subscribed viewers.
-- **`VOICE_STREAM_KEYFRAME_REQ` (6):** Viewer/server request asking the streamer to emit an immediate IDR keyframe.
-- **`VOICE_STREAM_AUDIO` (7):** 48kHz stereo Opus stream audio packet relayed to subscribed viewers.
+- **`STREAM_VIDEO_DATA` (10):** Chunked H.264/MPEG-4 live stream video frame relayed to subscribed viewers.
+- **`STREAM_KEYFRAME_REQ` (11):** Viewer/server request asking the streamer to emit an immediate IDR keyframe.
+- **`STREAM_AUDIO_DATA` (12):** 48kHz stereo Opus stream audio packet relayed to subscribed viewers.
+
+### Per-Room UDP Encryption (ChaCha20-Poly1305 AEAD)
+
+When SSL is enabled on the server connection, UDP packets set the high bit `VOICE_FLAG_ENCRYPTED (0x80)` on `packet_type` (`raw_type = packet_type & 0x7F`):
+
+```
++----------------------------+-------------------+--------------------+--------------------+
+| 29-byte Header (AAD)       | 8-byte tx_counter | Encrypted Payload  | 16-byte Poly1305   |
+| (packet_type |= 0x80)      | (uint64 LE)       | (ciphertext)       | Auth Tag           |
++----------------------------+-------------------+--------------------+--------------------+
+```
+
+- **Key Exchange:** Server sends a 32-byte random per-room key over TLS TCP via `udp-session-key` `[44]` upon voice room join, and rotates + broadcasts a new key whenever a member leaves, is kicked, banned, or disconnects (with a 3-second grace window for in-flight packets).
+- **Nonce (12 bytes):** `[sender_user_id (4B LE) | tx_counter (8B LE)]` — unique per sender and packet, avoiding nonce reuse under the shared room key.
+- **Zero-Copy Server Relay:** The server verifies the Poly1305 tag once using the room key and forwards the exact encrypted datagram to room peers without re-encrypting.
 
 ### Audio Codec Parameters
 
