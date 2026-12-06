@@ -97,7 +97,7 @@ inline void user_kick_member(uint64_t user_id, uint64_t room_id = 0) {
     asn1_delete_structure(&element);
 }
 
-inline void user_update_room(uint64_t room_id, const QString &name, const QString &password, uint v_power = 0, uint c_power = 0, uint s_power = 0) {
+inline void user_update_room(uint64_t room_id, const QString &name, const QString &password, uint v_power = 0, uint c_power = 0, uint s_power = 0, uint limit_clients = 0) {
     if (!asn1_client_is_connected() || room_id == 0) return;
     asn1_node element = nullptr;
     int ret = asn1_create_element(client.definitions, "ChatProtocol.ProtocolMessage", &element);
@@ -109,6 +109,7 @@ inline void user_update_room(uint64_t room_id, const QString &name, const QStrin
     asn1_write_unsigned64(element, "update-room.needed-voice-join-power", v_power);
     asn1_write_unsigned64(element, "update-room.needed-chat-join-power", c_power);
     asn1_write_unsigned64(element, "update-room.needed-speak-power", s_power);
+    asn1_write_unsigned64(element, "update-room.limit-clients", limit_clients);
     asn1_client_send_packet(element);
     asn1_delete_structure(&element);
 }
@@ -205,6 +206,7 @@ inline QList<room_t> parse_room_list(asn1_node element) {
         room.needed_voice_join_power = asn1_read_int(element, (item_prefix + ".needed-voice-join-power").toUtf8().constData());
         room.needed_chat_join_power = asn1_read_int(element, (item_prefix + ".needed-chat-join-power").toUtf8().constData());
         room.needed_speak_power = asn1_read_int(element, (item_prefix + ".needed-speak-power").toUtf8().constData());
+        room.limit_clients = asn1_read_int(element, (item_prefix + ".limit-clients").toUtf8().constData());
 
         int u_idx = 1;
         while (true) {

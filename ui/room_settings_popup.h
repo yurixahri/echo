@@ -53,6 +53,16 @@ inline QPopup* open_room_settings_popup(QWidget *parent, const room_t &room, int
         });
     }
 
+    QLabel *limit_lbl = new QLabel("Max Voice Users (0 for unlimited)");
+    limit_lbl->setObjectName("popup_muted_lbl");
+    layout->addWidget(limit_lbl);
+
+    QLineEdit *limit_input = new QLineEdit(QString::number(room.limit_clients));
+    limit_input->setPlaceholderText("0 for unlimited");
+    limit_input->setValidator(new QIntValidator(0, 999, limit_input));
+    limit_input->setFixedHeight(32);
+    layout->addWidget(limit_input);
+
     QHBoxLayout *power_layout = new QHBoxLayout();
     power_layout->setSpacing(6);
 
@@ -101,7 +111,7 @@ inline QPopup* open_room_settings_popup(QWidget *parent, const room_t &room, int
     popup->panel->setLayout(layout);
 
     uint64_t target_room_id = room.id;
-    auto submit_update = [target_room_id, name_input, pwd_input, clear_pwd_cb, voice_p_in, chat_p_in, speak_p_in, popup]() {
+    auto submit_update = [target_room_id, name_input, pwd_input, clear_pwd_cb, limit_input, voice_p_in, chat_p_in, speak_p_in, popup]() {
         QString name = name_input->text().trimmed();
         if (name.isEmpty()) return;
         QString pwd = pwd_input->text();
@@ -113,11 +123,12 @@ inline QPopup* open_room_settings_popup(QWidget *parent, const room_t &room, int
             client.server.room_passwords.remove(target_room_id);
             write_config_async();
         }
+        uint limit_clients = limit_input ? limit_input->text().toUInt() : 0;
         uint v_power = voice_p_in ? voice_p_in->text().toUInt() : 0;
         uint c_power = chat_p_in ? chat_p_in->text().toUInt() : 0;
         uint s_power = speak_p_in ? speak_p_in->text().toUInt() : 0;
 
-        user_update_room(target_room_id, name, pwd, v_power, c_power, s_power);
+        user_update_room(target_room_id, name, pwd, v_power, c_power, s_power, limit_clients);
         popup->deleteLater();
     };
 

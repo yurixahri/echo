@@ -61,7 +61,8 @@ enum ASN1_EVENT{
     UNBAN_USER,
     GET_BAN_LIST_REQ,
     BAN_LIST,
-    DELETE_USER
+    DELETE_USER,
+    UDP_SESSION_KEY
 };
 
 enum ASN1_RESPONE_EVENT{
@@ -166,6 +167,7 @@ struct room_t {
     uint64_t id = 0;
     QString name;
     bool has_password = false;
+    uint32_t limit_clients = 0;
     uint32_t needed_voice_join_power = 0;
     uint32_t needed_chat_join_power = 0;
     uint32_t needed_speak_power = 0;

@@ -100,6 +100,7 @@ inline void start_connection(server_t target_server, bool bypass_rate_limit = fa
     is_manual_disconnect = false;
 
     asn1_client_stop_network();
+    voice_clear_session_udp_key();
     uint64_t connection_generation = ++client.network_generation;
 
     client.state = WAITTING_INIT;

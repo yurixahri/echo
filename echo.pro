@@ -3,7 +3,7 @@ unix: QT += dbus
 
 CONFIG += c++20
 TARGET = echo
-VERSION = 1.0.4
+VERSION = 1.0.5
 
 QMAKE_TARGET_PRODUCT = "Echo"
 QMAKE_TARGET_DESCRIPTION = "Echo Voice & Chat Client"
@@ -82,6 +82,7 @@ HEADERS += \
     utils/config.h \
     utils/markdown_helper.h \
     utils/theme.h \
+    utils/udp_crypto.h \
     utils/zlib_helper.h \
     functions/file.h \
     functions/role.h \

@@ -97,6 +97,11 @@ int main(int argc, char *argv[]){
     client.on(ASN1_EVENT::MEMBER_DETAIL, receive_member_detail);
     client.on(ASN1_EVENT::STREAM_INFO, receive_stream_info);
     client.on(ASN1_EVENT::BAN_LIST, receive_ban_list);
+    client.on(ASN1_EVENT::UDP_SESSION_KEY, [](asn1_node element) {
+        QByteArray key = asn1_read_bytes(element, "udp-session-key.key");
+        uint64_t room_id = asn1_read_int(element, "udp-session-key.room-id");
+        voice_set_room_udp_key(room_id, key, client.server.is_ssl);
+    });
     stream_init_hooks();
     client.on(ASN1_EVENT::RESPONSE, [](asn1_node element){
         uint16_t response_event = asn1_read_int(element, "response.event");

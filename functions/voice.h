@@ -30,6 +30,7 @@
 #include "common/types.h"
 #include "utils/asn1_parser.h"
 #include "utils/config.h"
+#include "utils/udp_crypto.h"
 #include "functions/room.h"
 #include "functions/sound.h"
 
@@ -305,6 +306,80 @@ struct voice_ui_state_t {
 
 inline voice_ui_state_t voice_ui_state;
 
+struct voice_udp_crypto_t {
+    QMutex mutex;
+    bool enabled = false;
+    uint64_t room_id = 0;
+    QByteArray current_key;
+    QByteArray prev_key;
+    qint64 prev_key_expires_ms = 0;
+    uint64_t tx_nonce = 0;
+};
+inline voice_udp_crypto_t voice_udp_crypto;
+
+inline void voice_set_room_udp_key(uint64_t room_id, const QByteArray &key, bool ssl_enabled) {
+    QMutexLocker lk(&voice_udp_crypto.mutex);
+    if (ssl_enabled && room_id > 0 && key.size() == UDP_CRYPTO_KEY_SIZE) {
+        if (voice_udp_crypto.room_id == room_id &&
+            voice_udp_crypto.current_key.size() == UDP_CRYPTO_KEY_SIZE &&
+            voice_udp_crypto.current_key != key) {
+            // Key rotation: keep old key for 3s grace window for in-flight UDP packets
+            voice_udp_crypto.prev_key = voice_udp_crypto.current_key;
+            voice_udp_crypto.prev_key_expires_ms = QDateTime::currentMSecsSinceEpoch() + 3000;
+        } else if (voice_udp_crypto.room_id != room_id) {
+            voice_udp_crypto.prev_key.clear();
+            voice_udp_crypto.prev_key_expires_ms = 0;
+        }
+        voice_udp_crypto.room_id = room_id;
+        voice_udp_crypto.current_key = key;
+        voice_udp_crypto.tx_nonce = 0;
+        voice_udp_crypto.enabled = true;
+    } else {
+        voice_udp_crypto.room_id = 0;
+        voice_udp_crypto.current_key.clear();
+        voice_udp_crypto.prev_key.clear();
+        voice_udp_crypto.prev_key_expires_ms = 0;
+        voice_udp_crypto.tx_nonce = 0;
+        voice_udp_crypto.enabled = false;
+    }
+}
+
+inline void voice_clear_session_udp_key() {
+    QMutexLocker lk(&voice_udp_crypto.mutex);
+    voice_udp_crypto.room_id = 0;
+    voice_udp_crypto.current_key.clear();
+    voice_udp_crypto.prev_key.clear();
+    voice_udp_crypto.prev_key_expires_ms = 0;
+    voice_udp_crypto.tx_nonce = 0;
+    voice_udp_crypto.enabled = false;
+}
+
+inline QByteArray voice_pack_udp_datagram(const voice_packet_header_t &plain_hdr, const QByteArray &payload) {
+    bool enc = false;
+    QByteArray key;
+    uint64_t ctr = 0;
+    {
+        QMutexLocker lk(&voice_udp_crypto.mutex);
+        if (voice_udp_crypto.enabled &&
+            voice_udp_crypto.room_id == plain_hdr.room_id &&
+            voice_udp_crypto.current_key.size() == UDP_CRYPTO_KEY_SIZE) {
+            enc = true;
+            key = voice_udp_crypto.current_key;
+            ctr = ++voice_udp_crypto.tx_nonce;
+        }
+    }
+    if (enc) {
+        return udp_seal_packet(plain_hdr, payload, key, ctr);
+    }
+    QByteArray packet;
+    packet.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + payload.size());
+    packet.append(reinterpret_cast<const char*>(&plain_hdr), sizeof(voice_packet_header_t));
+    if (!payload.isEmpty()) {
+        packet.append(payload);
+    }
+    return packet;
+}
+
 inline int voice_get_user_volume(uint64_t user_id) {
     if (client.server.user_volumes.contains(user_id)) {
         return client.server.user_volumes.value(user_id, 100);
@@ -448,6 +523,36 @@ inline bool voice_udp_open(uint64_t generation, QString &error) {
                 [socket, generation, &worker]() {
                     while (socket->hasPendingDatagrams()) {
                         QByteArray data = socket->receiveDatagram().data();
+
+                        bool crypto_on = false;
+                        QByteArray cur_key, prv_key;
+                        qint64 prv_exp = 0;
+                        {
+                            QMutexLocker clk(&voice_udp_crypto.mutex);
+                            crypto_on = voice_udp_crypto.enabled;
+                            if (crypto_on) {
+                                cur_key = voice_udp_crypto.current_key;
+                                prv_key = voice_udp_crypto.prev_key;
+                                prv_exp = voice_udp_crypto.prev_key_expires_ms;
+                            }
+                        }
+                        if (crypto_on) {
+                            voice_packet_header_t plain_hdr;
+                            QByteArray plain_payload;
+                            bool ok = udp_open_packet(data, cur_key, plain_hdr, plain_payload);
+                            if (!ok && prv_key.size() == UDP_CRYPTO_KEY_SIZE &&
+                                QDateTime::currentMSecsSinceEpoch() <= prv_exp) {
+                                ok = udp_open_packet(data, prv_key, plain_hdr, plain_payload);
+                            }
+                            if (!ok) {
+                                continue;
+                            }
+                            QByteArray plain_pkt;
+                            plain_pkt.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + plain_payload.size());
+                            plain_pkt.append(reinterpret_cast<const char*>(&plain_hdr), sizeof(voice_packet_header_t));
+                            if (!plain_payload.isEmpty()) plain_pkt.append(plain_payload);
+                            data = std::move(plain_pkt);
+                        }
 
                         // Demux tagged stream packets directly so video bursts never crowd voice audio
                         if (data.size() >= static_cast<int>(sizeof(voice_packet_header_t))) {
@@ -1376,11 +1481,8 @@ inline void voice_send_packet(uint8_t packet_type, const QByteArray &payload) {
     hdr.is_deaf = voice_client.is_deaf ? 1 : 0;
     hdr.payload_size = (uint16_t)payload.size();
 
-    QByteArray packet;
-    packet.append(reinterpret_cast<const char*>(&hdr), sizeof(voice_packet_header_t));
-    if (!payload.isEmpty()) {
-        packet.append(payload);
-    }
+    QByteArray packet = voice_pack_udp_datagram(hdr, payload);
+    if (packet.isEmpty()) return;
 
     voice_udp_send_packet(packet, voice_client.server_address,
                           voice_client.server_port);
@@ -1409,10 +1511,8 @@ inline bool voice_send_stream_packet(uint8_t packet_type, const QByteArray &payl
         port = voice_stream_target.port;
     }
 
-    QByteArray packet;
-    packet.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + payload.size());
-    packet.append(reinterpret_cast<const char*>(&hdr), sizeof(voice_packet_header_t));
-    packet.append(payload);
+    QByteArray packet = voice_pack_udp_datagram(hdr, payload);
+    if (packet.isEmpty()) return false;
 
     voice_udp_send_packet(packet, addr, port);
     return true;
@@ -1457,11 +1557,10 @@ inline bool voice_send_stream_batch(uint8_t packet_type, const QVector<QByteArra
         hdr.is_deaf = deaf_flag;
         hdr.payload_size = static_cast<uint16_t>(pl.size());
 
-        QByteArray pkt;
-        pkt.reserve(static_cast<int>(sizeof(voice_packet_header_t)) + pl.size());
-        pkt.append(reinterpret_cast<const char*>(&hdr), sizeof(voice_packet_header_t));
-        pkt.append(pl);
-        packets.append(std::move(pkt));
+        QByteArray pkt = voice_pack_udp_datagram(hdr, pl);
+        if (!pkt.isEmpty()) {
+            packets.append(std::move(pkt));
+        }
     }
 
     if (packets.isEmpty()) return false;
@@ -1532,6 +1631,17 @@ inline void voice_stop_channel_impl(bool notify_server) {
 
     voice_udp_close();
     voice_client.udp_ready = false;
+    {
+        QMutexLocker lk(&voice_udp_crypto.mutex);
+        if (voice_udp_crypto.room_id == old_rid) {
+            voice_udp_crypto.room_id = 0;
+            voice_udp_crypto.current_key.clear();
+            voice_udp_crypto.prev_key.clear();
+            voice_udp_crypto.prev_key_expires_ms = 0;
+            voice_udp_crypto.tx_nonce = 0;
+            voice_udp_crypto.enabled = false;
+        }
+    }
 
     voice_client.current_room_id = 0;
     voice_client.current_room_name.clear();

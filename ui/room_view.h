@@ -151,6 +151,7 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
             if (card->property("room_id").toULongLong() != rooms[i].id ||
                 card->property("room_name").toString() != rooms[i].name ||
                 card->property("has_password").toBool() != rooms[i].has_password ||
+                card->property("limit_clients").toUInt() != rooms[i].limit_clients ||
                 card->property("needed_voice_join_power").toUInt() != rooms[i].needed_voice_join_power ||
                 card->property("needed_chat_join_power").toUInt() != rooms[i].needed_chat_join_power ||
                 card->property("needed_speak_power").toUInt() != rooms[i].needed_speak_power) {
@@ -192,7 +193,10 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
             QLabel *count_lbl = card->findChild<QLabel*>("room_card_users");
             if (count_lbl) {
                 int user_count = room.users.size();
-                count_lbl->setText(QString("%1 user%2").arg(user_count).arg(user_count == 1 ? "" : "s"));
+                QString count_text = (room.limit_clients > 0)
+                    ? QString("%1 / %2").arg(user_count).arg(room.limit_clients)
+                    : QString("%1 user%2").arg(user_count).arg(user_count == 1 ? "" : "s");
+                count_lbl->setText(count_text);
             }
 
             QList<QWidget*> u_rows = card->findChildren<QWidget*>("user_row");
@@ -254,6 +258,7 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
         room_card->setProperty("room_id", (qulonglong)room.id);
         room_card->setProperty("room_name", room.name);
         room_card->setProperty("has_password", room.has_password);
+        room_card->setProperty("limit_clients", room.limit_clients);
         room_card->setProperty("needed_voice_join_power", room.needed_voice_join_power);
         room_card->setProperty("needed_chat_join_power", room.needed_chat_join_power);
         room_card->setProperty("needed_speak_power", room.needed_speak_power);
@@ -285,7 +290,9 @@ inline void update_room_view(QWidget *room_container, const QList<room_t> &rooms
         row_layout->addStretch(1);
 
         int user_count = room.users.size();
-        QString count_text = QString("%1 user%2").arg(user_count).arg(user_count == 1 ? "" : "s");
+        QString count_text = (room.limit_clients > 0)
+            ? QString("%1 / %2").arg(user_count).arg(room.limit_clients)
+            : QString("%1 user%2").arg(user_count).arg(user_count == 1 ? "" : "s");
         QLabel *count_lbl = new QLabel(count_text, header_row);
         count_lbl->setObjectName("room_card_users");
         count_lbl->setAttribute(Qt::WA_TransparentForMouseEvents, true);
